@@ -195,13 +195,15 @@ else (loader 模式 + 裸镜像):
 
 - `go build` 交叉编译 universal2(amd64 + arm64,`lipo` 合并或 `CGO_ENABLED=0` 双架构合并)。
 - `go:embed` 内嵌 `assets/upgrade_tool` + `assets/rkbin/`,首次运行释放到临时目录(带清理)。
+- **upgrade_tool 来源已定**:采用 `evtest-hash/rockchip-flash-tool` 的 `tools/darwin/upgrade_tool`(v2.13, 2022, universal2)。该仓库为本项目负责人自有,二进制可信;RAW→WL 流程已由 `wl_live_trace.txt` 实测通过。rkbin loader 库同样取自该仓库。
 - **Gatekeeper/quarantine**:内嵌的 upgrade_tool 与主二进制首次运行会被拦。方案:发布前对二者 `codesign -s -`(ad-hoc 签名),并在 README 附 `xattr -dr com.apple.quarantine <二进制>` 作兜底说明。
 - 分发物 = 单个可执行文件。
 
+### 已定
+- **upgrade_tool + rkbin 来源**:`evtest-hash/rockchip-flash-tool` 的 `tools/darwin` 与 `rkbin/`(自有仓库,可信)。macOS 版 v2.13 对 RAW→WL 流程已实测可用,本期直接采用。
+
 ### 待定项(需你拍板/提供)
-1. **upgrade_tool 二进制来源**:建议用你构建机上已知可信的官方 darwin 版内嵌,而非直接采信匿名参考仓库里的副本(尽管其 `revision.txt` 与官方一致)。
-2. **macOS upgrade_tool 版本偏旧**:参考仓库内嵌的是 v2.13(2022);对你的 RAW→WL 流程 `wl_live_trace.txt` 已实测可用,但如能拿到更新的官方 darwin 版更好。
-3. RK3562/RK3528、RV1106 等的 PID 若有真板可 `lsusb` 确认,可升级到高置信表。
+1. RK3562/RK3528、RV1106 等的 PID 若有真板可 `lsusb` 确认,可升级到高置信表(不阻塞本期,RK3566 不受影响)。
 
 ## 12. 测试
 
