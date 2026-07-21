@@ -173,10 +173,16 @@ else (loader 模式 + 裸镜像):
 ### 冲突/不可信(禁止自动下 loader,必须 `--chip`/`--loader`)
 | PID | 争议 | 现状 |
 |---|---|---|
-| 0x350C / 0x350D | RK3562 归属 | 仓库称 0x350C=RK3562;xrock(`rock.c`+udev 规则,两处自洽)称 **0x350D=RK3562**。**证据倾向 0x350D**,但与仓库冲突 |
-| RK3528 maskrom PID | 未知 | **无任一来源可确认**(SDK 无 Windows 驱动 INF;u-boot 只有通用 loader PID 0x350a;xrock 无此条)。假说 0x350C 但未证实 |
+| 0x350D | RK3562(最强推断)| xrock `rock.c`+udev 规则两处自洽指向 0x350D=RK3562;与仓库的 0x350C 冲突 |
+| 0x350C | RK3528(排除法推断)| 见下方推断链;无直接来源 |
 
-> RK3562/RK3528 的 maskrom PID 经仓库/xrock/the-sz/u-boot SDK/多轮 web/**Windows 版 `rockusb.inf`** 全部查证仍无法定论。**关键否定证据**:`DriverAssitant_v5.13` 的 `rockusb.inf` 把 VID_2207 整个 PID 空间(含 0x350C、0x350D 两者)**全部绑同一字符串 "Rockusb Device",不带任何芯片型号名**——即 Windows 官方驱动也不做 PID→芯片映射,证实"USB PID 层只到 Rockusb 设备粒度,芯片靠运行时 ReadChipInfo 的芯片 TAG 区分"。故 0x350C/0x350D 确属 {RK3562, RK3528} 但顺序无从考证。**本期不自动识别这两颗**,用 `--chip`/`--loader` 显式指定;唯一能定论的途径是真板 `lsusb`。
+**推断链(排除法)**:已铁定 0x350A=RK3566/68、0x350B=RK3588、0x350E=RK3576、0x350F=RK3506;`rockusb.inf` 证实 0x350C、0x350D 均为真实下载 PID;RK35xx 中仅 RK3562、RK3528 两颗尚无 PID 且都有 loader ⇒ {0x350C,0x350D}={RK3562,RK3528};xrock 独立表态 0x350D=RK3562 ⇒ 排除法得 0x350C=RK3528。**属推断,非实证。**
+
+> **穷尽的查证与两个陷阱**:仓库/xrock/the-sz/RK3588 SDK u-boot/多轮 web/**Windows `rockusb.inf`**/真板日志检索均无法实证 RK3562/RK3528 的 maskrom PID。
+> - 陷阱一:`DriverAssitant_v5.13/rockusb.inf` 把整个 VID_2207 PID 空间(含 0x350C/0x350D)**全绑同一字符串 "Rockusb Device"**,不带芯片名——官方驱动不做 PID→芯片映射(芯片靠运行时 ReadChipInfo 的 TAG 区分)。
+> - 陷阱二:Radxa E20C(RK3528)官方 maskrom 文档 `lsusb` 显示 `2207:350b`,但该 `350b` 示例在 Radxa 多个不同芯片页面(含 RK3588 板)重复出现,**系模板复制,不可信**(0x350B 已确认属 RK3588)。
+>
+> 结论:**本期不自动识别 RK3562/RK3528**,一律 `--chip`/`--loader` 显式指定。唯一实证途径 = 真板 maskrom 下 `lsusb`(构建机现无这两颗板子)。
 
 ### 有 loader 但无已知 maskrom PID(仅 `--chip` 可用)
 `RK3528` `RK3358` `RK3032` `RK3399PRO`(≈0x330C)`RK3368H`(≈0x330A)`PX5`(≈RK3368)`PX3SE` `RK3128X` `RV1103B` `RKNPU_LION`。
