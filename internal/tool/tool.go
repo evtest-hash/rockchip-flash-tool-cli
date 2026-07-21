@@ -1,4 +1,5 @@
 // Package tool 封装 upgrade_tool 的 5 条原生命令,成功判定只认退出码。
+// 烧录过程的输出直接复用 upgrade_tool 自己的打印(直通到 out),不再自行渲染。
 package tool
 
 import (
@@ -9,8 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,31 +18,28 @@ import (
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/device"
 )
 
-type ProgressFunc func(pct int, line string)
-
 type Tool struct {
 	bin string
 	cwd string
+	out io.Writer // upgrade_tool 原生输出直通到这里(通常 os.Stdout)
 }
 
-func New(binPath string) *Tool {
+// New 创建封装。out 为 upgrade_tool 原生输出的直通目标;nil 视为丢弃。
+func New(binPath string, out io.Writer) *Tool {
 	// 转绝对路径:exec.Command 在设置 cmd.Dir 时,相对 Path 会相对 Dir 解析而非调用者
 	// cwd,若 binPath 本身是相对路径会导致二次拼接、找不到可执行文件。
 	if abs, err := filepath.Abs(binPath); err == nil {
 		binPath = abs
 	}
-	return &Tool{bin: binPath, cwd: filepath.Dir(binPath)}
+	if out == nil {
+		out = io.Discard
+	}
+	return &Tool{bin: binPath, cwd: filepath.Dir(binPath), out: out}
 }
 
-var (
-	ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
-	pctRe  = regexp.MustCompile(`\((\d+)%\)`)
-)
-
-// run 用 pty 执行命令,逐行回调进度。exit!=0 或启动失败返回 error;同时返回完整输出。
-// 超时通过 context 控制:defer cancel() 在函数返回时立即回收计时器,不会像
-// sleep-goroutine 那样常驻到整个 timeoutSec 结束。
-func (t *Tool) run(timeoutSec int, onProgress ProgressFunc, args ...string) (string, error) {
+// run 用 pty 执行命令,把子进程原生输出实时直通到 w,同时捕获返回供解析(如 LD)。
+// 成功判定只认退出码;超时用 context 控制,defer cancel() 在返回时立即回收计时器。
+func (t *Tool) run(w io.Writer, timeoutSec int, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
@@ -55,38 +51,10 @@ func (t *Tool) run(timeoutSec int, onProgress ProgressFunc, args ...string) (str
 	}
 	defer f.Close()
 
+	// 既直通给用户(w),又捕获到 sb;io.Copy 在子进程退出(或超时被 kill)
+	// 导致 pty 关闭时返回(pty 在子进程退出时返回 EIO,忽略即可)。
 	var sb strings.Builder
-	buf := make([]byte, 4096)
-	var line strings.Builder
-	flush := func() {
-		clean := ansiRe.ReplaceAllString(line.String(), "")
-		clean = strings.TrimSpace(strings.ReplaceAll(clean, "\x00", ""))
-		if clean != "" && onProgress != nil {
-			pct := -1
-			if m := pctRe.FindStringSubmatch(clean); m != nil {
-				pct, _ = strconv.Atoi(m[1])
-			}
-			onProgress(pct, clean)
-		}
-		line.Reset()
-	}
-	for {
-		n, rerr := f.Read(buf)
-		if n > 0 {
-			sb.Write(buf[:n])
-			for _, b := range buf[:n] {
-				if b == '\r' || b == '\n' {
-					flush()
-				} else {
-					line.WriteByte(b)
-				}
-			}
-		}
-		if rerr != nil {
-			break // pty 在子进程退出时返回 EIO/EOF
-		}
-	}
-	flush()
+	_, _ = io.Copy(io.MultiWriter(w, &sb), f)
 
 	err = cmd.Wait()
 	if err != nil {
@@ -97,7 +65,6 @@ func (t *Tool) run(timeoutSec int, onProgress ProgressFunc, args ...string) (str
 		if errors.As(err, &ee) {
 			return sb.String(), fmt.Errorf("%s %s exited with code %d", filepath.Base(t.bin), args[0], ee.ExitCode())
 		}
-		// pty 关闭导致的读错误在子进程正常退出时可忽略;仅当 Wait 报非退出错误才算失败
 		if !errors.Is(err, io.EOF) {
 			return sb.String(), fmt.Errorf("%s %s: %w", filepath.Base(t.bin), args[0], err)
 		}
@@ -106,7 +73,7 @@ func (t *Tool) run(timeoutSec int, onProgress ProgressFunc, args ...string) (str
 }
 
 func (t *Tool) ListDevices() ([]device.Device, error) {
-	out, err := t.run(30, nil, "LD")
+	out, err := t.run(io.Discard, 30, "LD") // LD 是内部检测,输出不直通,仅解析
 	if err != nil {
 		return nil, err
 	}
@@ -117,21 +84,21 @@ func (t *Tool) DownloadBoot(loaderPath string) error {
 	if _, err := os.Stat(loaderPath); err != nil {
 		return fmt.Errorf("loader not found: %s", loaderPath)
 	}
-	_, err := t.run(120, nil, "DB", loaderPath)
+	_, err := t.run(t.out, 120, "DB", loaderPath)
 	return err
 }
 
-func (t *Tool) UpgradeFirmware(img string, onProgress ProgressFunc) error {
-	_, err := t.run(1200, onProgress, "UF", img)
+func (t *Tool) UpgradeFirmware(img string) error {
+	_, err := t.run(t.out, 1200, "UF", img)
 	return err
 }
 
-func (t *Tool) WriteImage(img string, onProgress ProgressFunc) error {
-	_, err := t.run(1200, onProgress, "WL", "0", img)
+func (t *Tool) WriteImage(img string) error {
+	_, err := t.run(t.out, 1200, "WL", "0", img)
 	return err
 }
 
 func (t *Tool) Reset() error {
-	_, err := t.run(30, nil, "RD")
+	_, err := t.run(t.out, 30, "RD")
 	return err
 }

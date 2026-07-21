@@ -32,23 +32,14 @@ func Extract() (string, string, func() error, error) {
 		return "", "", nil, err
 	}
 
-	// rkbin/*
+	// rkbin/* — os.CopyFS 建目录并递归拷贝整个内嵌子树(Go 1.23+)。
 	rkbinDir := filepath.Join(tmp, "rkbin")
-	if err := os.MkdirAll(rkbinDir, 0o755); err != nil {
+	sub, err := fs.Sub(assets, "assets/rkbin")
+	if err != nil {
 		cleanup()
 		return "", "", nil, err
 	}
-	err = fs.WalkDir(assets, "assets/rkbin", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, e := assets.ReadFile(p)
-		if e != nil {
-			return e
-		}
-		return os.WriteFile(filepath.Join(rkbinDir, filepath.Base(p)), b, 0o644)
-	})
-	if err != nil {
+	if err := os.CopyFS(rkbinDir, sub); err != nil {
 		cleanup()
 		return "", "", nil, fmt.Errorf("extract rkbin: %w", err)
 	}

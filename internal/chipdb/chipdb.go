@@ -53,16 +53,14 @@ var table = []Entry{
 }
 
 // ByPID looks up an Entry by its unique maskrom PID. PID 0 denotes
-// --chip-only entries (no reliable unique maskrom PID), never a real device
-// PID, so it is explicitly excluded on both sides of the comparison.
+// --chip-only entries (no reliable unique maskrom PID) and is never a real
+// device PID, so a pid==0 query is rejected up front; that guarantee alone
+// keeps those entries from ever matching.
 func ByPID(pid uint16) (Entry, bool) {
 	if pid == 0 {
 		return Entry{}, false
 	}
 	for _, e := range table {
-		if e.PID == 0 {
-			continue
-		}
 		if e.PID == pid {
 			return e, true
 		}

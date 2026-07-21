@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -47,7 +48,7 @@ func Find(dir, prefix string) (string, error) {
 		v[0], _ = strconv.Atoi(m[1])
 		v[1], _ = strconv.Atoi(m[2])
 		v[2], _ = strconv.Atoi(m[3])
-		if best == "" || less(bestVer, v) {
+		if best == "" || slices.Compare(bestVer[:], v[:]) < 0 {
 			best, bestVer = name, v
 		}
 	}
@@ -55,13 +56,4 @@ func Find(dir, prefix string) (string, error) {
 		return "", fmt.Errorf("no loader matching prefix %q in %s", prefix, dir)
 	}
 	return filepath.Abs(filepath.Join(dir, best))
-}
-
-func less(a, b [3]int) bool {
-	for i := 0; i < 3; i++ {
-		if a[i] != b[i] {
-			return a[i] < b[i]
-		}
-	}
-	return false
 }

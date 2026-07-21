@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/device"
-	"github.com/focalcrest/rockchip-flash-tool-cli/internal/tool"
 )
 
 type fakeTool struct {
@@ -18,12 +17,9 @@ type fakeTool struct {
 
 func (f *fakeTool) ListDevices() ([]device.Device, error) { return f.devs, nil }
 func (f *fakeTool) DownloadBoot(string) error             { f.db = true; return nil }
-func (f *fakeTool) UpgradeFirmware(string, tool.ProgressFunc) error {
-	f.uf = true
-	return nil
-}
-func (f *fakeTool) WriteImage(string, tool.ProgressFunc) error { f.wl = true; return nil }
-func (f *fakeTool) Reset() error                               { f.rd = true; return nil }
+func (f *fakeTool) UpgradeFirmware(string) error          { f.uf = true; return nil }
+func (f *fakeTool) WriteImage(string) error               { f.wl = true; return nil }
+func (f *fakeTool) Reset() error                          { f.rd = true; return nil }
 
 func rawImage(t *testing.T) string {
 	t.Helper()

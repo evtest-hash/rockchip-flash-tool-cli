@@ -31,8 +31,8 @@ const (
 type flasher interface {
 	ListDevices() ([]device.Device, error)
 	DownloadBoot(string) error
-	UpgradeFirmware(string, tool.ProgressFunc) error
-	WriteImage(string, tool.ProgressFunc) error
+	UpgradeFirmware(string) error
+	WriteImage(string) error
 	Reset() error
 }
 
@@ -60,32 +60,34 @@ func main() {
 		defer cleanup()
 		toolPath, rkbinDir = tp, rd
 	}
-	os.Exit(run(flag.Args(), tool.New(toolPath), rkbinDir, os.Stdout))
+	os.Exit(run(flag.Args(), tool.New(toolPath, os.Stdout), rkbinDir, os.Stdout))
+}
+
+// fail 打印统一的 "===== FAIL: … =====" 行并返回退出码。
+func fail(stdout io.Writer, code int, format string, args ...any) int {
+	fmt.Fprintf(stdout, "===== FAIL: "+format+" =====\n", args...)
+	return code
 }
 
 func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 	img := args[0]
 	if _, err := os.Stat(img); err != nil {
-		fmt.Fprintf(stdout, "===== FAIL: 镜像不可读 (%s) =====\n", img)
-		return exitBadImage
+		return fail(stdout, exitBadImage, "镜像不可读 (%s)", img)
 	}
 	// upgrade_tool 子进程的 cwd 被 internal/tool 设为 upgrade_tool 所在目录,
 	// 相对路径的镜像会被错误地相对该目录解析,必须转成绝对路径再传入。
 	absImg, err := filepath.Abs(img)
 	if err != nil {
-		fmt.Fprintf(stdout, "===== FAIL: 镜像路径无法解析 (%s): %v =====\n", img, err)
-		return exitBadImage
+		return fail(stdout, exitBadImage, "镜像路径无法解析 (%s): %v", img, err)
 	}
 	img = absImg
 
 	devs, err := tl.ListDevices()
 	if err != nil {
-		fmt.Fprintf(stdout, "===== FAIL: 设备扫描失败: %v =====\n", err)
-		return exitNoDevice
+		return fail(stdout, exitNoDevice, "设备扫描失败: %v", err)
 	}
 	if len(devs) == 0 {
-		fmt.Fprintln(stdout, "===== FAIL: 未检测到设备,请让板子进入 Loader/Maskrom 模式并插好 USB =====")
-		return exitNoDevice
+		return fail(stdout, exitNoDevice, "未检测到设备,请让板子进入 Loader/Maskrom 模式并插好 USB")
 	}
 	dev := devs[0]
 
@@ -94,15 +96,13 @@ func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 	if *flagChip != "" {
 		e, ok := chipdb.ByName(*flagChip)
 		if !ok {
-			fmt.Fprintf(stdout, "===== FAIL: 未知芯片 %q =====\n", *flagChip)
-			return exitNoDevice
+			return fail(stdout, exitNoDevice, "未知芯片 %q", *flagChip)
 		}
 		chip = e
 	} else {
 		e, ok := chipdb.ByPID(dev.PID)
 		if !ok {
-			fmt.Fprintf(stdout, "===== FAIL: 无法识别芯片 (PID=0x%04X),请用 --chip 指定 =====\n", dev.PID)
-			return exitNoDevice
+			return fail(stdout, exitNoDevice, "无法识别芯片 (PID=0x%04X),请用 --chip 指定", dev.PID)
 		}
 		chip = e
 	}
@@ -111,17 +111,11 @@ func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 
 	fmt.Fprintf(stdout, "设备: %s  模式: %s  镜像: %s\n", chip.Name, dev.Mode, img)
 
-	onProg := func(pct int, line string) {
-		if pct >= 0 {
-			fmt.Fprintf(stdout, "  烧录中 %d%%\n", pct)
-		}
-	}
-
-	// 决策:RK 格式直接 UF;否则(裸镜像)maskrom 先下 loader 再 WL
+	// 决策:RK 格式直接 UF;否则(裸镜像)maskrom 先下 loader 再 WL。
+	// 烧录进度由 upgrade_tool 自己打印(internal/tool 已直通到 stdout)。
 	if format == image.RK {
-		if err := tl.UpgradeFirmware(img, onProg); err != nil {
-			fmt.Fprintf(stdout, "===== FAIL: 烧录失败: %v =====\n", err)
-			return exitFlashFailed
+		if err := tl.UpgradeFirmware(img); err != nil {
+			return fail(stdout, exitFlashFailed, "烧录失败: %v", err)
 		}
 	} else {
 		if dev.Mode == device.Maskrom {
@@ -129,9 +123,8 @@ func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 				return code
 			}
 		}
-		if err := tl.WriteImage(img, onProg); err != nil {
-			fmt.Fprintf(stdout, "===== FAIL: 烧录失败: %v =====\n", err)
-			return exitFlashFailed
+		if err := tl.WriteImage(img); err != nil {
+			return fail(stdout, exitFlashFailed, "烧录失败: %v", err)
 		}
 		if err := tl.Reset(); err != nil {
 			// 复位失败不推翻烧录结果,仅告警
@@ -149,26 +142,22 @@ func ensureLoader(tl flasher, chip chipdb.Entry, rkbinDir string, stdout io.Writ
 	if *flagLoader != "" {
 		abs, err := filepath.Abs(*flagLoader)
 		if err != nil {
-			fmt.Fprintf(stdout, "===== FAIL: --loader 路径无效: %v =====\n", err)
-			return exitNoLoader
+			return fail(stdout, exitNoLoader, "--loader 路径无效: %v", err)
 		}
 		loaderPath = abs
 	} else {
 		if chip.LoaderPrefix == "" { // defensive; should not happen with the new table
-			fmt.Fprintf(stdout, "===== FAIL: 芯片 %s 无内置 loader,请用 --loader 指定 =====\n", chip.Name)
-			return exitNoLoader
+			return fail(stdout, exitNoLoader, "芯片 %s 无内置 loader,请用 --loader 指定", chip.Name)
 		}
 		lp, err := loader.Find(rkbinDir, chip.LoaderPrefix)
 		if err != nil {
-			fmt.Fprintf(stdout, "===== FAIL: 未找到 %s 的 loader: %v =====\n", chip.Name, err)
-			return exitNoLoader
+			return fail(stdout, exitNoLoader, "未找到 %s 的 loader: %v", chip.Name, err)
 		}
 		loaderPath = lp
 	}
 	fmt.Fprintf(stdout, "  下载 loader: %s\n", loaderPath)
 	if err := tl.DownloadBoot(loaderPath); err != nil {
-		fmt.Fprintf(stdout, "===== FAIL: loader 下载失败: %v =====\n", err)
-		return exitFlashFailed
+		return fail(stdout, exitFlashFailed, "loader 下载失败: %v", err)
 	}
 	return exitOK
 }
