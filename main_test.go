@@ -56,12 +56,13 @@ func TestRun_NoDevice(t *testing.T) {
 	}
 }
 
-func TestRun_MaskromRaw_NoAutoLoader(t *testing.T) {
-	// PID 0x110c(RV11xx 撞车)禁止自动下 loader → 退出码 5
+func TestRun_MaskromRaw_UnknownPID_NotAutoDetectable(t *testing.T) {
+	// PID 0x110c(RV1126/RV1106,现为 --chip-only)不再出现在按 PID 自动识别表中,
+	// 因此在到达 ensureLoader 之前就应在芯片识别阶段失败 → 退出码 2(未知芯片,请用 --chip)。
 	f := &fakeTool{devs: []device.Device{{DevNo: 1, PID: 0x110c, Mode: device.Maskrom}}}
 	code := run([]string{rawImage(t)}, f, t.TempDir(), &bytes.Buffer{})
-	if code != 5 {
-		t.Fatalf("exit=%d want 5 (no auto loader)", code)
+	if code != 2 {
+		t.Fatalf("exit=%d want 2 (chip not auto-detectable, use --chip)", code)
 	}
 }
 

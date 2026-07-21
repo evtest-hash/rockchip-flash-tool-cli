@@ -149,16 +149,16 @@ func ensureLoader(tl flasher, chip chipdb.Entry, rkbinDir string, stdout io.Writ
 	if *flagLoader != "" {
 		abs, err := filepath.Abs(*flagLoader)
 		if err != nil {
-			fmt.Fprintf(stdout, "===== FAIL: loader 路径无法解析 (%s): %v =====\n", *flagLoader, err)
+			fmt.Fprintf(stdout, "===== FAIL: --loader 路径无效: %v =====\n", err)
 			return exitNoLoader
 		}
 		loaderPath = abs
 	} else {
-		if !chip.AutoLoader || chip.LoaderPrefix == "" {
-			fmt.Fprintf(stdout, "===== FAIL: 芯片 %s 不支持按 PID 自动选 loader,请用 --chip/--loader 指定 =====\n", chip.Name)
+		if chip.LoaderPrefix == "" { // defensive; should not happen with the new table
+			fmt.Fprintf(stdout, "===== FAIL: 芯片 %s 无内置 loader,请用 --loader 指定 =====\n", chip.Name)
 			return exitNoLoader
 		}
-		lp, err := loader.Find(rkbinDir, chip.LoaderPrefix) // loader.Find 已返回绝对路径
+		lp, err := loader.Find(rkbinDir, chip.LoaderPrefix)
 		if err != nil {
 			fmt.Fprintf(stdout, "===== FAIL: 未找到 %s 的 loader: %v =====\n", chip.Name, err)
 			return exitNoLoader
