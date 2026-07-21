@@ -20,8 +20,11 @@ type Device struct {
 	Mode  Mode
 }
 
+// Real upgrade_tool LD lines are tab-separated and prefix the mode with
+// "Mode=" (e.g. "...LocationID=211\tMode=Maskrom\tSerialNo="); some builds
+// omit the "Mode=" prefix. The (?:Mode=)? keeps both forms matching.
 var ldRe = regexp.MustCompile(
-	`DevNo=(\d+)\s+Vid=0x([0-9a-fA-F]+),\s*Pid=0x([0-9a-fA-F]+),\s*LocationID=\w+\s+(Maskrom|Loader)`)
+	`DevNo=(\d+)\s+Vid=0x([0-9a-fA-F]+),\s*Pid=0x([0-9a-fA-F]+),\s*LocationID=\w+\s+(?:Mode=)?(Maskrom|Loader)`)
 
 // ParseLD 解析 LD 输出的所有设备行。无匹配返回空 slice。
 func ParseLD(output string) []Device {
