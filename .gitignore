@@ -1,3 +1,7 @@
 assets/upgrade_tool
 assets/rkbin/
 *.log
+
+# 打包时注入的真二进制/loader(勿入库);占位由构建脚本或测试生成
+internal/resource/assets/upgrade_tool
+internal/resource/assets/rkbin/*.bin
