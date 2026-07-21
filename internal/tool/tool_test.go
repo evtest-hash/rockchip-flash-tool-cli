@@ -36,7 +36,7 @@ func TestWriteImageStreamsNativeOutputAndSucceeds(t *testing.T) {
 }
 
 func TestNonZeroExitIsError(t *testing.T) {
-	// 直接用内部 run 触发 FAILCMD:退出码 3 必须成 error。
+	// Trigger FAILCMD directly via the internal run: exit code 3 must become an error.
 	_, err := New(mock, nil).run(io.Discard, 10, "FAILCMD")
 	if err == nil {
 		t.Fatal("exit code 3 must be reported as error")
@@ -44,8 +44,9 @@ func TestNonZeroExitIsError(t *testing.T) {
 }
 
 func TestTimeoutKillsProcessAndReturnsError(t *testing.T) {
-	// SLEEPCMD 睡 5s,timeoutSec=1 应在约 1s 内被 context 取消并报错,
-	// 而不是等到 5s 命令自然结束。
+	// SLEEPCMD sleeps for 5s; with timeoutSec=1 it should be canceled by the
+	// context and error out after about 1s, rather than waiting for the
+	// command to finish naturally at 5s.
 	start := time.Now()
 	_, err := New(mock, nil).run(io.Discard, 1, "SLEEPCMD")
 	elapsed := time.Since(start)

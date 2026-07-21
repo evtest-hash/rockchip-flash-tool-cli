@@ -1,10 +1,10 @@
-// Package chipdb 提供 PID -> 芯片/loader 的合并查找表(见设计文档 §7)。
+// Package chipdb provides the merged PID -> chip/loader lookup table (see design doc §7).
 package chipdb
 
 import "strings"
 
 type Entry struct {
-	PID          uint16   // 0 = no maskrom auto-detect (reachable only via --chip)
+	PID          uint16 // 0 = no maskrom auto-detect (reachable only via --chip)
 	Name         string
 	Match        []string // lowercase names accepted by --chip
 	LoaderPrefix string   // rkbin filename prefix; always non-empty (every entry has a loader)

@@ -53,8 +53,9 @@ func TestRun_NoDevice(t *testing.T) {
 }
 
 func TestRun_MaskromRaw_UnknownPID_NotAutoDetectable(t *testing.T) {
-	// PID 0x110c(RV1126/RV1106,现为 --chip-only)不再出现在按 PID 自动识别表中,
-	// 因此在到达 ensureLoader 之前就应在芯片识别阶段失败 → 退出码 2(未知芯片,请用 --chip)。
+	// PID 0x110c (RV1126/RV1106, now --chip-only) no longer appears in the PID
+	// auto-detection table, so it should fail at chip identification before
+	// reaching ensureLoader → exit code 2 (unknown chip, use --chip).
 	f := &fakeTool{devs: []device.Device{{DevNo: 1, PID: 0x110c, Mode: device.Maskrom}}}
 	code := run([]string{rawImage(t)}, f, t.TempDir(), &bytes.Buffer{})
 	if code != 2 {

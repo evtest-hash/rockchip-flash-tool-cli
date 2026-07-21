@@ -16,8 +16,8 @@ func touch(t *testing.T, dir, name string) {
 func TestFindHighestVersion(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, dir, "rk356x_spl_loader_v1.9.111.bin")
-	touch(t, dir, "rk356x_spl_loader_v1.23.114.bin") // 应选这个(语义版本最高)
-	touch(t, dir, "rk3588_spl_loader_v1.19.113.bin") // 前缀不符,忽略
+	touch(t, dir, "rk356x_spl_loader_v1.23.114.bin") // this should be picked (highest semantic version)
+	touch(t, dir, "rk3588_spl_loader_v1.19.113.bin") // prefix mismatch, ignored
 
 	got, err := Find(dir, "rk356x_spl_loader")
 	if err != nil {
@@ -30,7 +30,7 @@ func TestFindHighestVersion(t *testing.T) {
 
 func TestFindPrefixNoBleed(t *testing.T) {
 	dir := t.TempDir()
-	touch(t, dir, "rk322x_loader_at_v1.10.256.bin") // 不应被 "rk322x_loader" 误命中
+	touch(t, dir, "rk322x_loader_at_v1.10.256.bin") // must not be falsely matched by "rk322x_loader"
 	if _, err := Find(dir, "rk322x_loader"); err == nil {
 		t.Fatal("expected no match (prefix must be followed by _<digit> or .)")
 	}

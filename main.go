@@ -1,4 +1,4 @@
-// Command rockchip-flash-tool-cli:一条命令自动烧录 Rockchip 板子(仅 macOS)。
+// Command rockchip-flash-tool-cli: flash a Rockchip board with a single command (macOS only).
 package main
 
 import (
@@ -16,13 +16,13 @@ import (
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/tool"
 )
 
-// 退出码(见设计文档 §5)
+// Exit codes (see design doc §5)
 const (
 	exitOK          = 0
 	exitInternal    = 1
 	exitNoDevice    = 2
 	exitBadImage    = 3
-	exitBadFormat   = 4 // 预留:当前只区分 RK/Raw,不会触发
+	exitBadFormat   = 4 // reserved: currently only RK/Raw is distinguished, never triggered
 	exitNoLoader    = 5
 	exitFlashFailed = 6
 	exitVerify      = 7
@@ -37,15 +37,15 @@ type flasher interface {
 }
 
 var (
-	flagChip   = flag.String("chip", "", "强制芯片型号(如 RK3566),跳过自动识别")
-	flagLoader = flag.String("loader", "", "强制指定 loader 文件路径")
-	flagTool   = flag.String("tool", "", "使用外部 upgrade_tool 路径(默认用内置)")
+	flagChip   = flag.String("chip", "", "force the chip model (e.g. RK3566), skipping auto-detection")
+	flagLoader = flag.String("loader", "", "force a specific loader file path")
+	flagTool   = flag.String("tool", "", "use an external upgrade_tool path (defaults to the embedded one)")
 )
 
 func main() {
 	flag.Parse()
 	if flag.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "用法: rockchip-flash-tool-cli <镜像路径> [--chip RK3566] [--loader <path>] [--tool <path>]")
+		fmt.Fprintln(os.Stderr, "Usage: rockchip-flash-tool-cli <image> [--chip RK3566] [--loader <path>] [--tool <path>]")
 		os.Exit(exitInternal)
 	}
 
@@ -54,7 +54,7 @@ func main() {
 	if toolPath == "" {
 		tp, rd, cleanup, err := resource.Extract()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "初始化失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "initialization failed: %v\n", err)
 			os.Exit(exitInternal)
 		}
 		defer cleanup()
@@ -63,7 +63,7 @@ func main() {
 	os.Exit(run(flag.Args(), tool.New(toolPath, os.Stdout), rkbinDir, os.Stdout))
 }
 
-// fail 打印统一的 "===== FAIL: … =====" 行并返回退出码。
+// fail prints a uniform "===== FAIL: … =====" line and returns the exit code.
 func fail(stdout io.Writer, code int, format string, args ...any) int {
 	fmt.Fprintf(stdout, "===== FAIL: "+format+" =====\n", args...)
 	return code
@@ -72,50 +72,52 @@ func fail(stdout io.Writer, code int, format string, args ...any) int {
 func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 	img := args[0]
 	if _, err := os.Stat(img); err != nil {
-		return fail(stdout, exitBadImage, "镜像不可读 (%s)", img)
+		return fail(stdout, exitBadImage, "image is not readable (%s)", img)
 	}
-	// upgrade_tool 子进程的 cwd 被 internal/tool 设为 upgrade_tool 所在目录,
-	// 相对路径的镜像会被错误地相对该目录解析,必须转成绝对路径再传入。
+	// The upgrade_tool subprocess's cwd is set by internal/tool to the directory
+	// containing upgrade_tool, so a relative image path would be resolved against
+	// that directory instead — it must be converted to an absolute path first.
 	absImg, err := filepath.Abs(img)
 	if err != nil {
-		return fail(stdout, exitBadImage, "镜像路径无法解析 (%s): %v", img, err)
+		return fail(stdout, exitBadImage, "could not resolve image path (%s): %v", img, err)
 	}
 	img = absImg
 
 	devs, err := tl.ListDevices()
 	if err != nil {
-		return fail(stdout, exitNoDevice, "设备扫描失败: %v", err)
+		return fail(stdout, exitNoDevice, "device scan failed: %v", err)
 	}
 	if len(devs) == 0 {
-		return fail(stdout, exitNoDevice, "未检测到设备,请让板子进入 Loader/Maskrom 模式并插好 USB")
+		return fail(stdout, exitNoDevice, "no device detected — put the board in Loader/Maskrom mode and check the USB connection")
 	}
 	dev := devs[0]
 
-	// 解析芯片
+	// Resolve the chip
 	var chip chipdb.Entry
 	if *flagChip != "" {
 		e, ok := chipdb.ByName(*flagChip)
 		if !ok {
-			return fail(stdout, exitNoDevice, "未知芯片 %q", *flagChip)
+			return fail(stdout, exitNoDevice, "unknown chip %q", *flagChip)
 		}
 		chip = e
 	} else {
 		e, ok := chipdb.ByPID(dev.PID)
 		if !ok {
-			return fail(stdout, exitNoDevice, "无法识别芯片 (PID=0x%04X),请用 --chip 指定", dev.PID)
+			return fail(stdout, exitNoDevice, "could not identify chip (PID=0x%04X), specify one with --chip", dev.PID)
 		}
 		chip = e
 	}
 
-	format, _ := image.Detect(img) // Detect 仅在文件不可读时报错,上面已 stat 过
+	format, _ := image.Detect(img) // Detect only errors when the file is unreadable, and we've already stat'd it above
 
-	fmt.Fprintf(stdout, "设备: %s  模式: %s  镜像: %s\n", chip.Name, dev.Mode, img)
+	fmt.Fprintf(stdout, "Device: %s  Mode: %s  Image: %s\n", chip.Name, dev.Mode, img)
 
-	// 决策:RK 格式直接 UF;否则(裸镜像)maskrom 先下 loader 再 WL。
-	// 烧录进度由 upgrade_tool 自己打印(internal/tool 已直通到 stdout)。
+	// Decision: RK format goes straight to UF; otherwise (raw image) maskrom downloads
+	// the loader first, then WL. Flashing progress is printed by upgrade_tool itself
+	// (internal/tool already passes it straight through to stdout).
 	if format == image.RK {
 		if err := tl.UpgradeFirmware(img); err != nil {
-			return fail(stdout, exitFlashFailed, "烧录失败: %v", err)
+			return fail(stdout, exitFlashFailed, "flash failed: %v", err)
 		}
 	} else {
 		if dev.Mode == device.Maskrom {
@@ -124,11 +126,11 @@ func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 			}
 		}
 		if err := tl.WriteImage(img); err != nil {
-			return fail(stdout, exitFlashFailed, "烧录失败: %v", err)
+			return fail(stdout, exitFlashFailed, "flash failed: %v", err)
 		}
 		if err := tl.Reset(); err != nil {
-			// 复位失败不推翻烧录结果,仅告警
-			fmt.Fprintf(stdout, "  警告: 复位命令未成功: %v\n", err)
+			// A reset failure doesn't invalidate the flash result, just warn
+			fmt.Fprintf(stdout, "  warning: reset command did not succeed: %v\n", err)
 		}
 	}
 
@@ -136,28 +138,28 @@ func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 	return exitOK
 }
 
-// ensureLoader 在 maskrom+裸镜像时确定并下载 loader。
+// ensureLoader determines and downloads the loader for maskrom + raw image cases.
 func ensureLoader(tl flasher, chip chipdb.Entry, rkbinDir string, stdout io.Writer) int {
 	var loaderPath string
 	if *flagLoader != "" {
 		abs, err := filepath.Abs(*flagLoader)
 		if err != nil {
-			return fail(stdout, exitNoLoader, "--loader 路径无效: %v", err)
+			return fail(stdout, exitNoLoader, "invalid --loader path: %v", err)
 		}
 		loaderPath = abs
 	} else {
 		if chip.LoaderPrefix == "" { // defensive; should not happen with the new table
-			return fail(stdout, exitNoLoader, "芯片 %s 无内置 loader,请用 --loader 指定", chip.Name)
+			return fail(stdout, exitNoLoader, "chip %s has no built-in loader, specify one with --loader", chip.Name)
 		}
 		lp, err := loader.Find(rkbinDir, chip.LoaderPrefix)
 		if err != nil {
-			return fail(stdout, exitNoLoader, "未找到 %s 的 loader: %v", chip.Name, err)
+			return fail(stdout, exitNoLoader, "loader for %s not found: %v", chip.Name, err)
 		}
 		loaderPath = lp
 	}
-	fmt.Fprintf(stdout, "  下载 loader: %s\n", loaderPath)
+	fmt.Fprintf(stdout, "  Downloading loader: %s\n", loaderPath)
 	if err := tl.DownloadBoot(loaderPath); err != nil {
-		return fail(stdout, exitFlashFailed, "loader 下载失败: %v", err)
+		return fail(stdout, exitFlashFailed, "loader download failed: %v", err)
 	}
 	return exitOK
 }

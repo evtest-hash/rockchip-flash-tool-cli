@@ -1,4 +1,4 @@
-// Package loader 在 rkbin 目录中按前缀+最高版本挑选 loader 文件。
+// Package loader selects a loader file in the rkbin directory by prefix and highest version.
 package loader
 
 import (
@@ -11,10 +11,10 @@ import (
 	"strings"
 )
 
-// verRe 捕获结尾 vX.Y.Z(允许 .bin 后缀)。
+// verRe captures a trailing vX.Y.Z (before the .bin suffix).
 var verRe = regexp.MustCompile(`_v(\d+)\.(\d+)\.(\d+)\.bin$`)
 
-// Find 返回 dir 中前缀匹配且版本最高的 loader 绝对路径。
+// Find returns the absolute path of the loader in dir with the matching prefix and highest version.
 func Find(dir, prefix string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -27,10 +27,11 @@ func Find(dir, prefix string) (string, error) {
 		if !strings.HasSuffix(name, ".bin") {
 			continue
 		}
-		// 前缀后必须紧跟 "_v<数字>" 或 "."(避免 rk322x_loader 误命中 rk322x_loader_at)
+		// The prefix must be immediately followed by "_v<digit>" or "." (to avoid
+		// rk322x_loader falsely matching rk322x_loader_at)
 		rest := strings.TrimPrefix(name, prefix)
 		if rest == name {
-			continue // 无此前缀
+			continue // prefix not present
 		}
 		if !(strings.HasPrefix(rest, ".") ||
 			(strings.HasPrefix(rest, "_v") && len(rest) > 2 && rest[2] >= '0' && rest[2] <= '9')) {
@@ -38,7 +39,7 @@ func Find(dir, prefix string) (string, error) {
 		}
 		m := verRe.FindStringSubmatch(name)
 		if m == nil {
-			// 无版本号但前缀精确匹配 "<prefix>.bin" 也接受(版本视为 0.0.0)
+			// No version number, but an exact prefix match on "<prefix>.bin" is also accepted (version treated as 0.0.0)
 			if rest == ".bin" && best == "" {
 				best = name
 			}

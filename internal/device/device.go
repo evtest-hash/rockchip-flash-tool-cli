@@ -1,4 +1,4 @@
-// Package device 解析 upgrade_tool LD 的设备列表输出。
+// Package device parses upgrade_tool's LD device-list output.
 package device
 
 import (
@@ -26,7 +26,7 @@ type Device struct {
 var ldRe = regexp.MustCompile(
 	`DevNo=(\d+)\s+Vid=0x([0-9a-fA-F]+),\s*Pid=0x([0-9a-fA-F]+),\s*LocationID=\w+\s+(?:Mode=)?(Maskrom|Loader)`)
 
-// ParseLD 解析 LD 输出的所有设备行。无匹配返回空 slice。
+// ParseLD parses all device lines from LD output. Returns an empty slice if none match.
 func ParseLD(output string) []Device {
 	var out []Device
 	for _, m := range ldRe.FindAllStringSubmatch(output, -1) {

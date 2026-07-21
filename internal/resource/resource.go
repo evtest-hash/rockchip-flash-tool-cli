@@ -1,4 +1,4 @@
-// Package resource 将内嵌的 upgrade_tool 与 rkbin 释放到临时目录供运行时调用。
+// Package resource extracts the embedded upgrade_tool and rkbin into a temp directory for runtime use.
 package resource
 
 import (
@@ -12,7 +12,7 @@ import (
 //go:embed assets/upgrade_tool assets/rkbin/*
 var assets embed.FS
 
-// Extract 释放资源到临时目录,返回 upgrade_tool 路径、rkbin 目录、清理函数。
+// Extract unpacks the resources to a temp directory, returning the upgrade_tool path, the rkbin dir, and a cleanup func.
 func Extract() (string, string, func() error, error) {
 	tmp, err := os.MkdirTemp("", "rkflash-*")
 	if err != nil {
@@ -32,7 +32,7 @@ func Extract() (string, string, func() error, error) {
 		return "", "", nil, err
 	}
 
-	// rkbin/* — os.CopyFS 建目录并递归拷贝整个内嵌子树(Go 1.23+)。
+	// rkbin/* — os.CopyFS creates the directory and recursively copies the whole embedded subtree (Go 1.23+).
 	rkbinDir := filepath.Join(tmp, "rkbin")
 	sub, err := fs.Sub(assets, "assets/rkbin")
 	if err != nil {

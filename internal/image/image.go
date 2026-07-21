@@ -1,4 +1,4 @@
-// Package image 判定烧录镜像是否为 Rockchip 固件格式(RKFW/RKAF)。
+// Package image determines whether a flash image is Rockchip firmware format (RKFW/RKAF).
 package image
 
 import (
@@ -10,8 +10,8 @@ import (
 type Format int
 
 const (
-	RK Format = iota // Rockchip 固件 (RKFW/RKAF)，走 upgrade_tool UF
-	Raw              // 其余一律按裸镜像，走 upgrade_tool WL 0
+	RK  Format = iota // Rockchip firmware (RKFW/RKAF), goes through upgrade_tool UF
+	Raw               // everything else is treated as a raw image, goes through upgrade_tool WL 0
 )
 
 func (f Format) String() string {
@@ -21,7 +21,7 @@ func (f Format) String() string {
 	return "Raw"
 }
 
-// Detect 读取文件头判定格式。只区分"是否 RK 格式"。
+// Detect reads the file header to determine the format. It only distinguishes "RK format or not".
 func Detect(path string) (Format, error) {
 	f, err := os.Open(path)
 	if err != nil {

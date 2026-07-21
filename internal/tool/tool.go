@@ -1,5 +1,5 @@
-// Package tool 封装 upgrade_tool 的 5 条原生命令,成功判定只认退出码。
-// 烧录过程的输出直接复用 upgrade_tool 自己的打印(直通到 out),不再自行渲染。
+// Package tool wraps upgrade_tool's 5 native commands; success is determined by exit code alone.
+// Flashing progress reuses upgrade_tool's own printed output (passed straight through to out) rather than being re-rendered.
 package tool
 
 import (
@@ -21,13 +21,14 @@ import (
 type Tool struct {
 	bin string
 	cwd string
-	out io.Writer // upgrade_tool 原生输出直通到这里(通常 os.Stdout)
+	out io.Writer // upgrade_tool's native output passes straight through here (usually os.Stdout)
 }
 
-// New 创建封装。out 为 upgrade_tool 原生输出的直通目标;nil 视为丢弃。
+// New creates the wrapper. out is the pass-through target for upgrade_tool's native output; nil means discard.
 func New(binPath string, out io.Writer) *Tool {
-	// 转绝对路径:exec.Command 在设置 cmd.Dir 时,相对 Path 会相对 Dir 解析而非调用者
-	// cwd,若 binPath 本身是相对路径会导致二次拼接、找不到可执行文件。
+	// Convert to an absolute path: when exec.Command sets cmd.Dir, a relative Path
+	// resolves against Dir rather than the caller's cwd, so a relative binPath
+	// would be double-joined and the executable wouldn't be found.
 	if abs, err := filepath.Abs(binPath); err == nil {
 		binPath = abs
 	}
@@ -37,8 +38,9 @@ func New(binPath string, out io.Writer) *Tool {
 	return &Tool{bin: binPath, cwd: filepath.Dir(binPath), out: out}
 }
 
-// run 用 pty 执行命令,把子进程原生输出实时直通到 w,同时捕获返回供解析(如 LD)。
-// 成功判定只认退出码;超时用 context 控制,defer cancel() 在返回时立即回收计时器。
+// run executes the command via a pty, streaming the subprocess's native output straight through to w
+// while also capturing it for parsing (e.g. LD). Success is determined by exit code alone; timeout is
+// enforced via context, and defer cancel() reclaims the timer immediately on return.
 func (t *Tool) run(w io.Writer, timeoutSec int, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
@@ -51,8 +53,9 @@ func (t *Tool) run(w io.Writer, timeoutSec int, args ...string) (string, error) 
 	}
 	defer f.Close()
 
-	// 既直通给用户(w),又捕获到 sb;io.Copy 在子进程退出(或超时被 kill)
-	// 导致 pty 关闭时返回(pty 在子进程退出时返回 EIO,忽略即可)。
+	// Passed straight through to the user (w) while also being captured into sb; io.Copy returns
+	// when the pty closes as the subprocess exits (or is killed on timeout) — the pty returns EIO
+	// on subprocess exit, which is safe to ignore.
 	var sb strings.Builder
 	_, _ = io.Copy(io.MultiWriter(w, &sb), f)
 
@@ -73,7 +76,7 @@ func (t *Tool) run(w io.Writer, timeoutSec int, args ...string) (string, error) 
 }
 
 func (t *Tool) ListDevices() ([]device.Device, error) {
-	out, err := t.run(io.Discard, 30, "LD") // LD 是内部检测,输出不直通,仅解析
+	out, err := t.run(io.Discard, 30, "LD") // LD is an internal check; output is not passed through, only parsed
 	if err != nil {
 		return nil, err
 	}
