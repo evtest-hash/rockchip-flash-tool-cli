@@ -52,14 +52,13 @@ func TestRun_NoDevice(t *testing.T) {
 	}
 }
 
-func TestRun_MaskromRaw_UnknownPID_NotAutoDetectable(t *testing.T) {
-	// PID 0x110c (RV1126/RV1106, now --chip-only) no longer appears in the PID
-	// auto-detection table, so it should fail at chip identification before
-	// reaching ensureLoader → exit code 2 (unknown chip, use --chip).
+func TestRun_UnsupportedPID(t *testing.T) {
+	// PID 0x110c (RV1126/RV1106 collision) is not in the auto-detect table, so
+	// chip identification fails before flashing → exit code 2.
 	f := &fakeTool{devs: []device.Device{{DevNo: 1, PID: 0x110c, Mode: device.Maskrom}}}
 	code := run([]string{rawImage(t)}, f, t.TempDir(), &bytes.Buffer{})
 	if code != 2 {
-		t.Fatalf("exit=%d want 2 (chip not auto-detectable, use --chip)", code)
+		t.Fatalf("exit=%d want 2 (unsupported chip)", code)
 	}
 }
 

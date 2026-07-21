@@ -36,30 +36,20 @@ type flasher interface {
 	Reset() error
 }
 
-var (
-	flagChip   = flag.String("chip", "", "force the chip model (e.g. RK3566), skipping auto-detection")
-	flagLoader = flag.String("loader", "", "force a specific loader file path")
-	flagTool   = flag.String("tool", "", "use an external upgrade_tool path (defaults to the embedded one)")
-)
-
 func main() {
 	flag.Parse()
 	if flag.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: rockchip-flash-tool-cli <image> [--chip RK3566] [--loader <path>] [--tool <path>]")
+		fmt.Fprintln(os.Stderr, "Usage: rockchip-flash-tool-cli <image>")
 		os.Exit(exitInternal)
 	}
 
-	toolPath := *flagTool
-	rkbinDir := ""
-	if toolPath == "" {
-		tp, rd, cleanup, err := resource.Extract()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "initialization failed: %v\n", err)
-			os.Exit(exitInternal)
-		}
-		defer cleanup()
-		toolPath, rkbinDir = tp, rd
+	toolPath, rkbinDir, cleanup, err := resource.Extract()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "initialization failed: %v\n", err)
+		os.Exit(exitInternal)
 	}
+	defer cleanup()
+
 	os.Exit(run(flag.Args(), tool.New(toolPath, os.Stdout), rkbinDir, os.Stdout))
 }
 
@@ -92,20 +82,10 @@ func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 	}
 	dev := devs[0]
 
-	// Resolve the chip
-	var chip chipdb.Entry
-	if *flagChip != "" {
-		e, ok := chipdb.ByName(*flagChip)
-		if !ok {
-			return fail(stdout, exitNoDevice, "unknown chip %q", *flagChip)
-		}
-		chip = e
-	} else {
-		e, ok := chipdb.ByPID(dev.PID)
-		if !ok {
-			return fail(stdout, exitNoDevice, "could not identify chip (PID=0x%04X), specify one with --chip", dev.PID)
-		}
-		chip = e
+	// Resolve the chip by its maskrom PID (auto-detect only).
+	chip, ok := chipdb.ByPID(dev.PID)
+	if !ok {
+		return fail(stdout, exitNoDevice, "unsupported or unidentifiable chip (PID=0x%04X)", dev.PID)
 	}
 
 	format, _ := image.Detect(img) // Detect only errors when the file is unreadable, and we've already stat'd it above
@@ -138,24 +118,11 @@ func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
 	return exitOK
 }
 
-// ensureLoader determines and downloads the loader for maskrom + raw image cases.
+// ensureLoader finds and downloads the chip's loader for maskrom + raw image cases.
 func ensureLoader(tl flasher, chip chipdb.Entry, rkbinDir string, stdout io.Writer) int {
-	var loaderPath string
-	if *flagLoader != "" {
-		abs, err := filepath.Abs(*flagLoader)
-		if err != nil {
-			return fail(stdout, exitNoLoader, "invalid --loader path: %v", err)
-		}
-		loaderPath = abs
-	} else {
-		if chip.LoaderPrefix == "" { // defensive; should not happen with the new table
-			return fail(stdout, exitNoLoader, "chip %s has no built-in loader, specify one with --loader", chip.Name)
-		}
-		lp, err := loader.Find(rkbinDir, chip.LoaderPrefix)
-		if err != nil {
-			return fail(stdout, exitNoLoader, "loader for %s not found: %v", chip.Name, err)
-		}
-		loaderPath = lp
+	loaderPath, err := loader.Find(rkbinDir, chip.LoaderPrefix)
+	if err != nil {
+		return fail(stdout, exitNoLoader, "loader for %s not found: %v", chip.Name, err)
 	}
 	fmt.Fprintf(stdout, "  Downloading loader: %s\n", loaderPath)
 	if err := tl.DownloadBoot(loaderPath); err != nil {
