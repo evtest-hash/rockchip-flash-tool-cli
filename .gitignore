@@ -1,10 +1,13 @@
-assets/upgrade_tool
-assets/rkbin/
+# Build output (universal2 binary from scripts/build.sh)
+/dist/
+
+# Local design / plan / reverse-engineering notes — not tracked
+/docs/
+
+# Scratch / logs
+/.superpowers/
 *.log
 
-# 打包时注入的真二进制/loader(勿入库);占位由构建脚本或测试生成
-internal/resource/assets/upgrade_tool
-internal/resource/assets/rkbin/*.bin
-
-# 构建产物(universal2 二进制,由 scripts/build.sh 生成,勿入库)
-dist/
+# NOTE: the embedded upgrade_tool + rkbin loaders under
+# internal/resource/assets/ ARE vendored (they change rarely), so the repo
+# builds from a clean clone. Refresh them with scripts/fetch_assets.sh.
