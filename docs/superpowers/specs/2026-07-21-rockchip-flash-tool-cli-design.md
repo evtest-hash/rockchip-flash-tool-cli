@@ -191,6 +191,8 @@ else (loader 模式 + 裸镜像):
 
 **统一以 `upgrade_tool` 退出码为唯一判据**:`DB`/`UF`/`WL`/`RD` 均为原生命令,支持状态返回,`exit==0` 即成功。
 
+> **IDA 反编译实证(darwin v2.13 arm64)**:`start()`(main)中 `if (dispatch(argc,argv)) v3=0; else v3=255; return v3;`——各 handler(UF `sub_100010578`、DB `sub_1000167D8`、WL `sub_100015514`)返回布尔(1成功/0失败),main 映射为 **退出码 `0`=成功 / `255`=失败**。故"只认退出码"完全成立,失败必为非零。附带证实:命令 `strcasecmp` **大小写不敏感**;成功串 DB=`Download boot ok.`、UF=`Upgrade firmware ok.`、WL 到 `(100%)` 无 OK 串、失败 `Write LBA failed!`;进度 `Write LBA from file (%d%%)`/`(%lld%%)` 带 `\x1b[..A`/`\x1b[2K` ANSI 控制。
+
 - 修正参考仓库的 bug:原实现用 `关键字命中 OR 退出码0`,非0失败但输出恰含 "success" 子串会被误判成功。**去掉该 OR,只认退出码**。
 - 关键字与进度百分比降级为纯展示/日志(`wl_live_trace.txt` 证实 WL 成功结尾并无 "OK" 字样,exit 0 才是可靠信号)。
 - 防御性告警(不改判定):若"退出码0但全程0%进度"这种反常出现,写日志提示工程师。
