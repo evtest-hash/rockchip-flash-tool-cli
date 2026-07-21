@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # create the GitHub Release
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: build universal2 (versioned)
+        run: ./scripts/build.sh "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+
+      - name: package
+        run: |
+          cd dist
+          base="rockchip-flash-tool-cli-${TAG}-macos-universal2"
+          tar -czf "${base}.tar.gz" rockchip-flash-tool-cli
+          shasum -a 256 "${base}.tar.gz" > "${base}.tar.gz.sha256"
+        env:
+          TAG: ${{ github.ref_name }}
+
+      - name: create release
+        run: gh release create "$TAG" dist/*.tar.gz dist/*.sha256 --generate-notes --title "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}

@@ -36,7 +36,14 @@ type flasher interface {
 	Reset() error
 }
 
+// version is stamped at build time via -ldflags "-X main.version=…".
+var version = "dev"
+
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "-version" || os.Args[1] == "--version" || os.Args[1] == "version") {
+		fmt.Println("rockchip-flash-tool-cli", version)
+		return
+	}
 	flag.Parse()
 	if flag.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "Usage: rockchip-flash-tool-cli <image>")
