@@ -128,15 +128,19 @@ else (loader 模式 + 裸镜像):
 
 > **Fail-safe 规则:只有"高置信"PID 才自动下载 loader。冲突或查不到的 PID,工具不猜 loader,直接报错(退出码 5)并提示用 `--chip`/`--loader` 显式指定。** 因为 maskrom 下 loader 认错芯片 = 下错 loader = 可能损坏设备。
 
-置信度依据(交叉来源:参考仓库 `_PID_TO_CHIP`、xboot/xrock `rock.c`、the-sz.com USB ID 库、u-boot 文档、实测 lsusb 报告):
+置信度依据(交叉来源:参考仓库 `_PID_TO_CHIP`、xboot/xrock `rock.c` 与 `99-xrock.rules`、the-sz.com USB ID 库、**RK3588 SDK 内 u-boot defconfig**(kevin.zhuang@192.168.202.154:`rk7-github-validate-20260402/rk3588`)、实测 lsusb 报告):
+
+> **重要辨析(源自 SDK):**
+> - **maskrom PID(BootROM 固化)≠ loader PID(u-boot `CONFIG_USB_GADGET_PRODUCT_NUM`)**。SDK 里 `rk3562/rk3528/rk3588_defconfig` 的 loader PID **全是 0x350a**——即**进入 loader 模式后整个 RK35xx 家族 PID 无法区分芯片**。只有 **maskrom 模式**各芯片 PID 才有区分度。本工具需要 loader 仅在 maskrom+裸镜像时,恰好落在 maskrom 有区分度的场景。
+> - Rockchip 自家工具靠 **芯片 TAG(ReadChipInfo)** 识别芯片,不靠 maskrom PID(SDK `external/rkupdate/RKDevice.cpp` 证据)。这解释了为何 PID 对新芯片天生粗糙——更佐证 fail-safe。
 
 ### 高置信(自动下 loader)
 | PID | 芯片 | rkbin loader 前缀 | 依据 |
 |---|---|---|---|
-| 0x350A | RK3566/RK3568 | `rk356x_spl_loader` | 仓库+xrock+web(2207:350A=RK3566) |
+| 0x350A | RK3566/RK3568 | `rk356x_spl_loader` | 仓库+xrock+web+**SDK `rk3568_defconfig`**(4 来源,铁) |
 | 0x350B | RK3588(含 3582/3583) | `rk3588_spl_loader` | 仓库+xrock |
-| 0x350E | RK3576 | `rk3576_spl_loader` | 仓库+xrock |
-| 0x350F | RK3506 | `rk3506_spl_loader` | 仓库+xrock |
+| 0x350E | RK3576 | `rk3576_spl_loader` | 仓库+xrock+**SDK `rk3576_defconfig`** |
+| 0x350F | RK3506 | `rk3506_spl_loader` | 仓库+xrock+**SDK `rk3506_defconfig`** |
 | 0x330C | RK3399 | `rk3399_loader` | 仓库+xrock+the-sz |
 | 0x330A | RK3368 | `rk3368_loader` | 仓库+xrock+the-sz |
 | 0x330E | RK3308 | `rk3308_loader` | xrock |
@@ -149,8 +153,6 @@ else (loader 模式 + 裸镜像):
 | 0x310B | RK3188 | `rk3188_loader` | 仓库+xrock+the-sz |
 | 0x301A | RK3036 | `rk3036_loader` | 仓库+xrock+the-sz |
 | 0x180A | RK1808 | `rk1808_loader` | 仓库+xrock |
-| 0x110C | RV1126 | `rv1126_spl_loader` | 仓库+实测 lsusb(Luckfox) |
-| 0x110B | RV1109 | `rv110x_loader` | 仓库+u-boot |
 
 ### 中置信(可检测;loader 缺失或名不一致,谨慎)
 | PID | 芯片 | 说明 |
@@ -160,16 +162,24 @@ else (loader 模式 + 裸镜像):
 | 0x300A | RK3066 | 三来源;但 **rkbin 里无 rk3066 loader**(死引用,剔除自动下载) |
 | 0x300B | RK3168 | 三来源;rkbin 无 loader |
 
+### RV11xx 家族(可检测,但 loader 不可靠 PID 自动选,必须 `--chip`)
+| maskrom PID | loader PID(SDK) | 说明 |
+|---|---|---|
+| 0x110C | RV1126=0x110B / RV1106=0x110C | **RV1126 与 RV1106 在 maskrom 都报 0x110C,PID 无法区分**(RV1106 实测 Luckfox=2207:110c;RV1126 实测亦 2207:110c)。loader 模式才靠 SDK defconfig 区分(1126→110b、1106→110c) |
+| 0x110B | RV1109 | 仓库+u-boot;与上族易混 |
+
+> 结论:0x110C 只能判定"RV11xx 家族",**不能自动在 `rv1126_spl_loader` / `rv1106_download` 间选**,必须 `--chip`。
+
 ### 冲突/不可信(禁止自动下 loader,必须 `--chip`/`--loader`)
 | PID | 争议 | 现状 |
 |---|---|---|
-| 0x350C | 仓库称 RK3562 | 与 xrock 冲突 |
-| 0x350D | xrock 称 RK3562 | 与仓库冲突;**RK3528 的 PID 无任一来源可确认** |
+| 0x350C / 0x350D | RK3562 归属 | 仓库称 0x350C=RK3562;xrock(`rock.c`+udev 规则,两处自洽)称 **0x350D=RK3562**。**证据倾向 0x350D**,但与仓库冲突 |
+| RK3528 maskrom PID | 未知 | **无任一来源可确认**(SDK 无 Windows 驱动 INF;u-boot 只有通用 loader PID 0x350a;xrock 无此条)。假说 0x350C 但未证实 |
 
-> RK3562 与 RK3528 的 0x350C/0x350D 归属,来源互相矛盾,且 RK3528 无法定位 PID。**本期不自动识别这两颗**,需要时用 `--chip`/`--loader` 显式指定。若后续能拿到 RK3562/RK3528 真板 `lsusb` 或 Rockchip 官方 RKDevTool `config.ini`,再补入高置信表。
+> RK3562/RK3528 的 maskrom PID 经仓库/xrock/the-sz/u-boot SDK/多轮 web 检索仍无法定论。**本期不自动识别这两颗**,用 `--chip`/`--loader` 显式指定。后续拿到真板 `lsusb` 或 Windows 版 `rockusb.inf` 可定论后补入高置信表。
 
-### 有 loader 但无已知 PID(仅 `--chip` 可用)
-`RK3528` `RK3358` `RK3032` `RK3399PRO`(≈0x330C)`RK3368H`(≈0x330A)`PX5`(≈RK3368)`PX3SE` `RK3128X` `RV1103B` `RV1106` `RKNPU_LION`。
+### 有 loader 但无已知 maskrom PID(仅 `--chip` 可用)
+`RK3528` `RK3358` `RK3032` `RK3399PRO`(≈0x330C)`RK3368H`(≈0x330A)`PX5`(≈RK3368)`PX3SE` `RK3128X` `RV1103B` `RKNPU_LION`。
 这些 rkbin 里有 loader,但两表与公开来源都无独立 maskrom PID。部分与同族共用 PID(已注明),其余仅支持显式 `--chip`。
 
 ## 8. 成功判定
@@ -203,7 +213,7 @@ else (loader 模式 + 裸镜像):
 - **upgrade_tool + rkbin 来源**:`evtest-hash/rockchip-flash-tool` 的 `tools/darwin` 与 `rkbin/`(自有仓库,可信)。macOS 版 v2.13 对 RAW→WL 流程已实测可用,本期直接采用。
 
 ### 待定项(需你拍板/提供)
-1. RK3562/RK3528、RV1106 等的 PID 若有真板可 `lsusb` 确认,可升级到高置信表(不阻塞本期,RK3566 不受影响)。
+1. RK3562/RK3528 的 maskrom PID:已穷尽仓库/xrock/the-sz/RK3588 SDK u-boot/多轮 web,仍无定论(详见 §7)。仅当拿到真板 `lsusb` 或 Windows 版 `rockusb.inf` 才能定论并升级到高置信表。**不阻塞本期,RK3566/主力芯片不受影响**,这两颗走 `--chip`。
 
 ## 12. 测试
 
@@ -214,7 +224,8 @@ else (loader 模式 + 裸镜像):
 ## 13. 来源
 
 - 参考仓库 `evtest-hash/rockchip-flash-tool`(`flasher.py`/`upgrade_tool.py`/`chip_db.py`/`image_format.py`,及 `tools/wl_live_trace.txt` 实测 trace)
-- xboot/xrock `rock.c` 芯片表:https://github.com/xboot/xrock
+- **RK3588 SDK**(kevin.zhuang@192.168.202.154:`rk7-github-validate-20260402/rk3588`):`u-boot/configs/*_defconfig` 的 `CONFIG_USB_GADGET_PRODUCT_NUM`(loader PID)、`external/rkupdate/RKDevice.cpp`(芯片 TAG 识别)、`rkbin/RKBOOT/*.ini`(loader 合成配置,印证 loader 来源)
+- xboot/xrock `rock.c` + `99-xrock.rules`:https://github.com/xboot/xrock
 - the-sz.com USB ID 库(VID 0x2207):https://the-sz.com/products/usbid/index.php?v=0x2207
 - RV1126 = 2207:110c 实测:Luckfox 论坛 / Rockusb 维基 https://opensource.rock-chips.com/wiki_Rockusb
 - u-boot rockchip 文档:https://github.com/u-boot/u-boot/blob/master/doc/board/rockchip/rockchip.rst
