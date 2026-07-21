@@ -17,6 +17,10 @@ case "$1" in
     echo "some error happened"
     exit 3
     ;;
+  SLEEPCMD)
+    sleep 5
+    exit 0
+    ;;
   *)
     echo "$1 ok."
     exit 0

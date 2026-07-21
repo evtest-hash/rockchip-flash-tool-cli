@@ -1,6 +1,9 @@
 package tool
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 const mock = "testdata/mock_upgrade_tool.sh"
 
@@ -34,5 +37,19 @@ func TestNonZeroExitIsError(t *testing.T) {
 	_, err := New(mock).run(10, nil, "FAILCMD")
 	if err == nil {
 		t.Fatal("exit code 3 must be reported as error")
+	}
+}
+
+func TestTimeoutKillsProcessAndReturnsError(t *testing.T) {
+	// SLEEPCMD 睡 5s,timeoutSec=1 应在约 1s 内被 context 取消并报错,
+	// 而不是等到 5s 命令自然结束。
+	start := time.Now()
+	_, err := New(mock).run(1, nil, "SLEEPCMD")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error, got nil")
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("run did not return promptly after timeout: took %v", elapsed)
 	}
 }

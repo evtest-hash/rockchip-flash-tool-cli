@@ -2,6 +2,7 @@
 package tool
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,24 +41,19 @@ var (
 )
 
 // run 用 pty 执行命令,逐行回调进度。exit!=0 或启动失败返回 error;同时返回完整输出。
+// 超时通过 context 控制:defer cancel() 在函数返回时立即回收计时器,不会像
+// sleep-goroutine 那样常驻到整个 timeoutSec 结束。
 func (t *Tool) run(timeoutSec int, onProgress ProgressFunc, args ...string) (string, error) {
-	cmd := exec.Command(t.bin, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, t.bin, args...)
 	cmd.Dir = t.cwd
 	f, err := pty.Start(cmd)
 	if err != nil {
 		return "", fmt.Errorf("start %s: %w", t.bin, err)
 	}
 	defer f.Close()
-
-	done := make(chan struct{})
-	go func() {
-		time.Sleep(time.Duration(timeoutSec) * time.Second)
-		select {
-		case <-done:
-		default:
-			_ = cmd.Process.Kill()
-		}
-	}()
 
 	var sb strings.Builder
 	buf := make([]byte, 4096)
@@ -91,10 +87,12 @@ func (t *Tool) run(timeoutSec int, onProgress ProgressFunc, args ...string) (str
 		}
 	}
 	flush()
-	close(done)
 
 	err = cmd.Wait()
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return sb.String(), fmt.Errorf("%s %s timed out after %ds", filepath.Base(t.bin), args[0], timeoutSec)
+		}
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return sb.String(), fmt.Errorf("%s %s exited with code %d", filepath.Base(t.bin), args[0], ee.ExitCode())
