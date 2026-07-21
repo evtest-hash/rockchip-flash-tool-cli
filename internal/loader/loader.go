@@ -26,7 +26,7 @@ func Find(dir, prefix string) (string, error) {
 		if !strings.HasSuffix(name, ".bin") {
 			continue
 		}
-		// 前缀后必须紧跟 "_<数字>" 或 "."(避免 rk322x_loader 误命中 rk322x_loader_at)
+		// 前缀后必须紧跟 "_v<数字>" 或 "."(避免 rk322x_loader 误命中 rk322x_loader_at)
 		rest := strings.TrimPrefix(name, prefix)
 		if rest == name {
 			continue // 无此前缀
@@ -54,7 +54,7 @@ func Find(dir, prefix string) (string, error) {
 	if best == "" {
 		return "", fmt.Errorf("no loader matching prefix %q in %s", prefix, dir)
 	}
-	return filepath.Join(dir, best), nil
+	return filepath.Abs(filepath.Join(dir, best))
 }
 
 func less(a, b [3]int) bool {

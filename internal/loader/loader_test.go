@@ -41,3 +41,33 @@ func TestFindNone(t *testing.T) {
 		t.Fatal("expected error when no loader present")
 	}
 }
+
+func TestFindReturnsAbsolutePath(t *testing.T) {
+	dir := t.TempDir()
+	touch(t, dir, "rk356x_spl_loader_v1.23.114.bin")
+
+	// Save current working directory and change to parent
+	oldCwd := os.Getenv("PWD")
+	defer func() {
+		if err := os.Chdir(oldCwd); err != nil {
+			t.Fatalf("restore cwd: %v", err)
+		}
+	}()
+
+	parent := filepath.Dir(dir)
+	if err := os.Chdir(parent); err != nil {
+		t.Fatalf("chdir to parent: %v", err)
+	}
+
+	// Call Find with relative directory name
+	relDir := filepath.Base(dir)
+	got, err := Find(relDir, "rk356x_spl_loader")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Assert the returned path is absolute
+	if !filepath.IsAbs(got) {
+		t.Fatalf("got relative path %q, want absolute path", got)
+	}
+}
