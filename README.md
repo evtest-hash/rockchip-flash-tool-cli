@@ -14,9 +14,12 @@ The prebuilt universal2 binary is attached to every GitHub Release under a
 stable name, so this always fetches the latest:
 
 ```sh
-curl -fsSL -o rkflash.tar.gz \
-  https://github.com/evtest-hash/rockchip-flash-tool-cli/releases/latest/download/rockchip-flash-tool-cli-macos-universal2.tar.gz
-tar -xzf rkflash.tar.gz
+BASE=rockchip-flash-tool-cli-macos-universal2.tar.gz
+URL=https://github.com/evtest-hash/rockchip-flash-tool-cli/releases/latest/download/$BASE
+curl -fsSLO "$URL"                    # keep the original name so the checksum verifies
+curl -fsSLO "$URL.sha256"
+shasum -a 256 -c "$BASE.sha256"       # integrity check → "OK"
+tar -xzf "$BASE"
 chmod +x rockchip-flash-tool-cli
 
 ./rockchip-flash-tool-cli -h          # self-describing help (purpose, usage, exit codes, chips)
