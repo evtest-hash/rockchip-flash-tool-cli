@@ -39,14 +39,52 @@ type flasher interface {
 // version is stamped at build time via -ldflags "-X main.version=…".
 var version = "dev"
 
+// usageText is the self-describing help — the fastest way for a caller
+// (a person or another tool/skill) to learn what this does and how to use it.
+const usageText = `rockchip-flash-tool-cli — flash a Rockchip board over USB (macOS only).
+
+Give it one firmware image; it auto-detects the device and chip, picks the right
+flashing method and bootloader, and reports PASS/FAIL. The board must be in
+Maskrom or Loader (USB download) mode.
+
+Usage:
+  rockchip-flash-tool-cli <image>     flash <image> (RK update.img or a raw disk image)
+  rockchip-flash-tool-cli -version    print version
+  rockchip-flash-tool-cli -h          show this help
+
+Done automatically:
+  - detect the connected device and identify the chip by USB PID
+  - RK firmware (RKFW/RKAF) -> UF; any other image -> raw write (WL 0)
+  - in Maskrom, download the matching loader first; reset after a raw write
+
+Exit codes:
+  0 success   2 no device / unsupported chip   3 image unreadable
+  5 loader not found   6 flash failed
+
+Supported chips (auto-detected by USB PID):
+  RK3566/68, RK3588, RK3528, RK3562, RK3576, RK3506, RK3399, RK3368, RK3308,
+  RK3326, RK3366, RK3328, RK3228/29, RK3288, RK3126, RK3128, RK3188, RK3036,
+  RK1808, RV1109
+
+Example:
+  rockchip-flash-tool-cli ./update.img
+`
+
 func main() {
-	if len(os.Args) == 2 && (os.Args[1] == "-version" || os.Args[1] == "--version" || os.Args[1] == "version") {
-		fmt.Println("rockchip-flash-tool-cli", version)
-		return
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "-version", "--version", "version":
+			fmt.Println("rockchip-flash-tool-cli", version)
+			return
+		case "-h", "--help", "help":
+			fmt.Print(usageText)
+			return
+		}
 	}
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
 	flag.Parse()
 	if flag.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: rockchip-flash-tool-cli <image>")
+		flag.Usage()
 		os.Exit(exitInternal)
 	}
 
