@@ -10,8 +10,8 @@ import (
 type Format int
 
 const (
-	RK  Format = iota // Rockchip firmware (RKFW/RKAF), goes through upgrade_tool UF
-	Raw               // everything else is treated as a raw image, goes through upgrade_tool WL 0
+	RK  Format = iota // Rockchip firmware container (RKFW/RKAF) — not supported; rejected
+	Raw               // a raw disk image — written directly with WRITE_LBA
 )
 
 func (f Format) String() string {

@@ -1,10 +1,5 @@
-// Package device parses upgrade_tool's LD device-list output.
+// Package device describes an attached Rockchip board.
 package device
-
-import (
-	"regexp"
-	"strconv"
-)
 
 type Mode string
 
@@ -14,31 +9,16 @@ const (
 )
 
 type Device struct {
-	DevNo int
-	VID   uint16
-	PID   uint16
-	Mode  Mode
-}
+	// Bus and Ports are the physical socket: the USB bus number and the hub
+	// port chain leading to the board. This is the addressing key everywhere —
+	// it survives re-enumeration and mode switches, whereas USB addresses are
+	// reassigned and can swap between two identical boards.
+	Bus   uint8
+	Ports []uint8
 
-// Real upgrade_tool LD lines are tab-separated and prefix the mode with
-// "Mode=" (e.g. "...LocationID=211\tMode=Maskrom\tSerialNo="); some builds
-// omit the "Mode=" prefix. The (?:Mode=)? keeps both forms matching.
-var ldRe = regexp.MustCompile(
-	`DevNo=(\d+)\s+Vid=0x([0-9a-fA-F]+),\s*Pid=0x([0-9a-fA-F]+),\s*LocationID=\w+\s+(?:Mode=)?(Maskrom|Loader)`)
-
-// ParseLD parses all device lines from LD output. Returns an empty slice if none match.
-func ParseLD(output string) []Device {
-	var out []Device
-	for _, m := range ldRe.FindAllStringSubmatch(output, -1) {
-		devNo, _ := strconv.Atoi(m[1])
-		vid, _ := strconv.ParseUint(m[2], 16, 16)
-		pid, _ := strconv.ParseUint(m[3], 16, 16)
-		out = append(out, Device{
-			DevNo: devNo,
-			VID:   uint16(vid),
-			PID:   uint16(pid),
-			Mode:  Mode(m[4]),
-		})
-	}
-	return out
+	VID  uint16
+	PID  uint16
+	Mode Mode
+	// SerialNo is empty in maskrom, where the board has no serial to report.
+	SerialNo string
 }

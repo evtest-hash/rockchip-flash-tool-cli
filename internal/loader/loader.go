@@ -3,8 +3,7 @@ package loader
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,16 +13,31 @@ import (
 // verRe captures a trailing vX.Y.Z (before the .bin suffix).
 var verRe = regexp.MustCompile(`_v(\d+)\.(\d+)\.(\d+)\.bin$`)
 
-// Find returns the absolute path of the loader in dir with the matching prefix and highest version.
-func Find(dir, prefix string) (string, error) {
-	entries, err := os.ReadDir(dir)
+// FindFS returns the name of the loader in fsys with the matching prefix and
+// highest version. It exists so loaders can be selected straight out of the
+// embedded filesystem, with no extraction to disk and therefore no per-process
+// temporary directory to collide over.
+func FindFS(fsys fs.FS, prefix string) (string, error) {
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
-		return "", fmt.Errorf("read rkbin dir: %w", err)
+		return "", fmt.Errorf("read embedded rkbin: %w", err)
 	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	best := pick(names, prefix)
+	if best == "" {
+		return "", fmt.Errorf("no loader matching prefix %q", prefix)
+	}
+	return best, nil
+}
+
+// pick chooses the highest-versioned name carrying the given prefix.
+func pick(names []string, prefix string) string {
 	best := ""
 	var bestVer [3]int
-	for _, ent := range entries {
-		name := ent.Name()
+	for _, name := range names {
 		if !strings.HasSuffix(name, ".bin") {
 			continue
 		}
@@ -53,8 +67,5 @@ func Find(dir, prefix string) (string, error) {
 			best, bestVer = name, v
 		}
 	}
-	if best == "" {
-		return "", fmt.Errorf("no loader matching prefix %q in %s", prefix, dir)
-	}
-	return filepath.Abs(filepath.Join(dir, best))
+	return best
 }

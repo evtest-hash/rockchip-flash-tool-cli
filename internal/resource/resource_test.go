@@ -1,37 +1,30 @@
 package resource
 
 import (
-	"os"
-	"path/filepath"
+	"io/fs"
 	"testing"
 )
 
-func TestExtract(t *testing.T) {
-	toolPath, rkbinDir, cleanup, err := Extract()
+// TestRKBinIsReadableWithoutExtraction guards the property that makes parallel
+// instances safe: loaders come out of the binary itself, so there is no
+// per-process temporary directory to collide over.
+func TestRKBinIsReadableWithoutExtraction(t *testing.T) {
+	fsys, err := RKBin()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("RKBin: %v", err)
 	}
-	defer cleanup()
-
-	fi, err := os.Stat(toolPath)
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
-		t.Fatalf("tool not extracted: %v", err)
+		t.Fatalf("ReadDir: %v", err)
 	}
-	if fi.Mode()&0o100 == 0 {
-		t.Fatal("upgrade_tool must be executable")
+	if len(entries) == 0 {
+		t.Fatal("no loaders embedded")
 	}
-	if _, err := os.Stat(filepath.Join(rkbinDir, "rk356x_spl_loader_v1.23.114.bin")); err != nil {
-		t.Fatalf("rkbin not extracted: %v", err)
-	}
-}
-
-func TestCleanupRemoves(t *testing.T) {
-	toolPath, _, cleanup, err := Extract()
+	b, err := fs.ReadFile(fsys, "rk3588_spl_loader_v1.19.113.bin")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read rk3588 loader: %v", err)
 	}
-	cleanup()
-	if _, err := os.Stat(toolPath); !os.IsNotExist(err) {
-		t.Fatal("cleanup should remove extracted files")
+	if string(b[:4]) != "LDR " {
+		t.Fatalf("loader tag = %q, want \"LDR \"", b[:4])
 	}
 }

@@ -1,73 +1,111 @@
-// Command rockchip-flash-tool-cli: flash a Rockchip board with a single command (macOS only).
+// Command rockchip-flash-tool-cli: flash a Rockchip board over USB (macOS only).
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/chipdb"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/device"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/image"
-	"github.com/focalcrest/rockchip-flash-tool-cli/internal/loader"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/resource"
-	"github.com/focalcrest/rockchip-flash-tool-cli/internal/tool"
+	"github.com/focalcrest/rockchip-flash-tool-cli/internal/rkusb"
 )
 
-// Exit codes (see design doc §5)
+// Exit codes. 0/2/3/5/6 keep the meanings callers already map their verdicts
+// onto; new conditions get new codes rather than overloading existing ones.
 const (
 	exitOK          = 0
-	exitInternal    = 1
-	exitNoDevice    = 2
-	exitBadImage    = 3
-	exitBadFormat   = 4 // reserved: currently only RK/Raw is distinguished, never triggered
-	exitNoLoader    = 5
-	exitFlashFailed = 6
-	exitVerify      = 7
+	exitInternal    = 1 // usage or internal error
+	exitNoDevice    = 2 // nothing attached, or the chip is not supported
+	exitBadImage    = 3 // image unreadable
+	exitBadFormat   = 4 // image format not supported by this tool
+	exitNoLoader    = 5 // no loader for this chip
+	exitFlashFailed = 6 // the write itself failed
+	// exitDeviceAbsent: a specific board was requested with -device and could
+	// not be uniquely addressed. Distinct from exitNoDevice on purpose — "the
+	// board at this station is missing" is a station-level fault, while "no
+	// boards at all" points at the whole machine.
+	exitDeviceAbsent = 8
 )
 
 type flasher interface {
 	ListDevices() ([]device.Device, error)
-	DownloadBoot(string) error
-	UpgradeFirmware(string) error
+	SelectDevice(device.Device) error
+	DownloadBoot(chipdb.Entry) error
+	Probe() error
 	WriteImage(string) error
 	Reset() error
 }
 
-// version is stamped at build time via -ldflags "-X main.version=…".
+// options are the only knobs exposed. They exist so an external orchestrator
+// can flash several boards concurrently — one process per board. This tool
+// itself stays strictly single-device.
+type options struct {
+	// device is the id of the board to flash (see -list). Empty means "the only
+	// attached board"; with more than one attached it is an error rather than an
+	// arbitrary choice.
+	device string
+	list   bool
+	json   bool
+	// probe exercises everything up to the loader handoff and one command
+	// round-trip, then stops without writing. It answers "can this station
+	// talk to this board" without consuming the board.
+	probe bool
+	debug bool
+	// db performs only the loader handoff, like rkdeveloptool's "db". The
+	// write path never downloads a loader on its own: "wl" does not, so
+	// neither does this.
+	db bool
+}
+
 var version = "dev"
 
-// usageText is the self-describing help — the fastest way for a caller
-// (a person or another tool/skill) to learn what this does and how to use it.
 const usageText = `rockchip-flash-tool-cli — flash a Rockchip board over USB (macOS only).
 
-Give it one firmware image; it auto-detects the device and chip, picks the right
-flashing method and bootloader, and reports PASS/FAIL. The board must be in
-Maskrom or Loader (USB download) mode.
+Give it one raw disk image; it detects the board, and if the board is in maskrom
+it downloads the matching loader first, then writes the image and resets — all in
+one command. Talks the Rockchip USB protocol directly; no external tool required.
 
 Usage:
-  rockchip-flash-tool-cli <image>     flash <image> (RK update.img or a raw disk image)
-  rockchip-flash-tool-cli -version    print version
-  rockchip-flash-tool-cli -h          show this help
+  rockchip-flash-tool-cli [-device <id>] [-json] <image>
+  rockchip-flash-tool-cli -list [-json]
+  rockchip-flash-tool-cli -version | -h
 
 Done automatically:
-  - detect the connected device and identify the chip by USB PID
-  - RK firmware (RKFW/RKAF) -> UF; any other image -> raw write (WL 0)
-  - in Maskrom, download the matching loader first; reset after a raw write
+  - detect the board and identify the chip by USB PID
+  - in maskrom, download the matching loader first
+  - write the raw image (from LBA 0) and reset
+
+Options:
+  -device <id>  board to flash, as bus-portchain-VID-PID-serial
+                (e.g. 002-1.4-2207-350E-NA). Required when more than one
+                board is attached; the tool never picks one for you.
+  -list         print attached boards, one per line: <id> <chip> <mode>
+  -json         emit newline-delimited JSON instead of plain text
+  -debug        trace every USB operation to stderr
+  -db           only hand the board its loader, then stop (diagnostic)
+  -probe        only confirm the board answers a command, then stop (diagnostic)
+
+Concurrency:
+  Run one process per board, each with its own -device. Instances share no
+  state: loaders come from the embedded filesystem, nothing is written to
+  disk, no locks are taken, and the image file is only ever read.
 
 Exit codes:
-  0 success   2 no device / unsupported chip   3 image unreadable
-  5 loader not found   6 flash failed
-
-Supported chips (auto-detected by USB PID):
-  RK3566/68, RK3588, RK3528, RK3562, RK3576, RK3506, RK3399, RK3368, RK3308,
-  RK3326, RK3366, RK3328, RK3228/29, RK3288, RK3126, RK3128, RK3188, RK3036,
-  RK1808, RV1109
+  0 success                        1 usage/internal error
+  2 no device / unsupported chip   3 image unreadable
+  4 image format not supported     5 loader not found
+  6 flash failed                   8 requested board not present
 
 Example:
-  rockchip-flash-tool-cli ./update.img
+  rockchip-flash-tool-cli ./rootfs.img
+  rockchip-flash-tool-cli -device 002-1.4-2207-350E-NA ./rootfs.img
 `
 
 func main() {
@@ -82,96 +120,295 @@ func main() {
 		}
 	}
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
+	var opts options
+	flag.StringVar(&opts.device, "device", "", "id of the board to flash (see -list)")
+	flag.BoolVar(&opts.list, "list", false, "list attached boards")
+	flag.BoolVar(&opts.probe, "probe", false, "check the board responds, without writing anything")
+	flag.BoolVar(&opts.debug, "debug", false, "trace every USB operation to stderr")
+	flag.BoolVar(&opts.db, "db", false, "hand the board its loader and stop (maskrom only)")
+	flag.BoolVar(&opts.json, "json", false, "emit newline-delimited JSON")
 	flag.Parse()
-	if flag.NArg() < 1 {
+	if flag.NArg() < 1 && !opts.list && !opts.probe && !opts.db {
 		flag.Usage()
 		os.Exit(exitInternal)
 	}
 
-	toolPath, rkbinDir, cleanup, err := resource.Extract()
+	out := newReporter(os.Stdout, opts.json)
+	out.listing = opts.list || opts.probe
+	var trace rkusb.Logger
+	if opts.debug {
+		trace = func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "[debug] "+format+"\n", args...)
+		}
+	}
+	tl, err := newNative(out.progress, trace)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "initialization failed: %v\n", err)
+		out.result(exitInternal, fmt.Sprintf("initialization failed: %v", err))
 		os.Exit(exitInternal)
 	}
-	defer cleanup()
+	defer tl.Close()
 
-	os.Exit(run(flag.Args(), tool.New(toolPath, os.Stdout), rkbinDir, os.Stdout))
+	code := run(flag.Args(), tl, out, opts)
+	out.result(code, "")
+	os.Exit(code)
 }
 
-// fail prints a uniform "===== FAIL: … =====" line and returns the exit code.
-func fail(stdout io.Writer, code int, format string, args ...any) int {
-	fmt.Fprintf(stdout, "===== FAIL: "+format+" =====\n", args...)
-	return code
-}
+func embeddedRKBin() (fs.FS, error) { return resource.RKBin() }
 
-func run(args []string, tl flasher, rkbinDir string, stdout io.Writer) int {
-	img := args[0]
-	if _, err := os.Stat(img); err != nil {
-		return fail(stdout, exitBadImage, "image is not readable (%s)", img)
+func run(args []string, tl flasher, out *reporter, opts options) int {
+	if opts.list {
+		return listDevices(tl, out)
 	}
-	// The upgrade_tool subprocess's cwd is set by internal/tool to the directory
-	// containing upgrade_tool, so a relative image path would be resolved against
-	// that directory instead — it must be converted to an absolute path first.
-	absImg, err := filepath.Abs(img)
-	if err != nil {
-		return fail(stdout, exitBadImage, "could not resolve image path (%s): %v", img, err)
+
+	// -probe and -db ask about / act on the board, and need no image.
+	var img string
+	if !opts.probe && !opts.db {
+		img = args[0]
+		if _, err := os.Stat(img); err != nil {
+			return out.fail(exitBadImage, "image is not readable (%s)", img)
+		}
+		absImg, err := filepath.Abs(img)
+		if err != nil {
+			return out.fail(exitBadImage, "could not resolve image path (%s): %v", img, err)
+		}
+		img = absImg
+
+		// Only raw images are supported: writing an RK firmware container needs
+		// partition-table and IDB handling this tool deliberately does not do.
+		if format, _ := image.Detect(img); format == image.RK {
+			return out.fail(exitBadFormat,
+				"%s is an RK firmware container (RKFW/RKAF); this tool writes raw disk images only", img)
+		}
 	}
-	img = absImg
 
 	devs, err := tl.ListDevices()
 	if err != nil {
-		return fail(stdout, exitNoDevice, "device scan failed: %v", err)
+		return out.fail(exitNoDevice, "device scan failed: %v", err)
 	}
 	if len(devs) == 0 {
-		return fail(stdout, exitNoDevice, "no device detected — put the board in Loader/Maskrom mode and check the USB connection")
+		return out.fail(exitNoDevice, "no board detected — put it in maskrom or loader mode and check the USB connection")
 	}
-	dev := devs[0]
+	dev, code := pickDevice(devs, opts.device, out)
+	if code != exitOK {
+		return code
+	}
 
-	// Resolve the chip by its maskrom PID (auto-detect only).
 	chip, ok := chipdb.ByPID(dev.PID)
 	if !ok {
-		return fail(stdout, exitNoDevice, "unsupported or unidentifiable chip (PID=0x%04X)", dev.PID)
+		return out.fail(exitNoDevice, "unsupported or unidentifiable chip (PID=0x%04X)", dev.PID)
 	}
 
-	format, _ := image.Detect(img) // Detect only errors when the file is unreadable, and we've already stat'd it above
+	if err := tl.SelectDevice(dev); err != nil {
+		return out.fail(exitNoDevice, "could not open the board: %v", err)
+	}
+	out.device(device.IDOf(dev).String(), chip.Name, string(dev.Mode), img)
 
-	fmt.Fprintf(stdout, "Device: %s  Mode: %s  Image: %s\n", chip.Name, dev.Mode, img)
-
-	// Decision: RK format goes straight to UF; otherwise (raw image) maskrom downloads
-	// the loader first, then WL. Flashing progress is printed by upgrade_tool itself
-	// (internal/tool already passes it straight through to stdout).
-	if format == image.RK {
-		if err := tl.UpgradeFirmware(img); err != nil {
-			return fail(stdout, exitFlashFailed, "flash failed: %v", err)
+	// -db and -probe are standalone diagnostic commands that stop early.
+	if opts.db {
+		if err := tl.DownloadBoot(chip); err != nil {
+			return out.fail(exitNoLoader, "loader handoff failed: %v", err)
 		}
-	} else {
-		if dev.Mode == device.Maskrom {
-			if code := ensureLoader(tl, chip, rkbinDir, stdout); code != exitOK {
-				return code
-			}
+		out.probed(device.IDOf(dev).String(), chip.Name)
+		return exitOK
+	}
+	if opts.probe {
+		// Stop here: the storage has not been touched. Power-cycling returns
+		// the board to maskrom.
+		if err := tl.Probe(); err != nil {
+			return out.fail(exitFlashFailed, "board did not respond to a command: %v", err)
 		}
-		if err := tl.WriteImage(img); err != nil {
-			return fail(stdout, exitFlashFailed, "flash failed: %v", err)
-		}
-		if err := tl.Reset(); err != nil {
-			// A reset failure doesn't invalidate the flash result, just warn
-			fmt.Fprintf(stdout, "  warning: reset command did not succeed: %v\n", err)
-		}
+		out.probed(device.IDOf(dev).String(), chip.Name)
+		return exitOK
 	}
 
-	fmt.Fprintln(stdout, "===== PASS =====")
+	// Default: the whole flash in one command, as the original tool did. A
+	// maskrom board has no flash driver yet, so it is handed the matching loader
+	// first; a board already in loader mode is written directly.
+	if dev.Mode == device.Maskrom {
+		if err := tl.DownloadBoot(chip); err != nil {
+			return out.fail(exitNoLoader, "loader handoff failed: %v", err)
+		}
+	}
+	if err := tl.WriteImage(img); err != nil {
+		return out.fail(exitFlashFailed, "flash failed: %v", err)
+	}
+	if err := tl.Reset(); err != nil {
+		out.warn("reset command did not succeed: %v", err)
+	}
 	return exitOK
 }
 
-// ensureLoader finds and downloads the chip's loader for maskrom + raw image cases.
-func ensureLoader(tl flasher, chip chipdb.Entry, rkbinDir string, stdout io.Writer) int {
-	loaderPath, err := loader.Find(rkbinDir, chip.LoaderPrefix)
+// listDevices prints attached boards so a caller can fan out one process per
+// board. Plain output is one tab-separated line each, with no header.
+func listDevices(tl flasher, out *reporter) int {
+	devs, err := tl.ListDevices()
 	if err != nil {
-		return fail(stdout, exitNoLoader, "loader for %s not found: %v", chip.Name, err)
+		return out.fail(exitNoDevice, "device scan failed: %v", err)
 	}
-	fmt.Fprintf(stdout, "  Downloading loader: %s\n", loaderPath)
-	if err := tl.DownloadBoot(loaderPath); err != nil {
-		return fail(stdout, exitFlashFailed, "loader download failed: %v", err)
+	for _, d := range devs {
+		name := fmt.Sprintf("PID=0x%04X", d.PID)
+		if chip, ok := chipdb.ByPID(d.PID); ok {
+			name = chip.Name
+		}
+		out.listed(device.IDOf(d).String(), name, string(d.Mode))
 	}
 	return exitOK
+}
+
+// pickDevice resolves which board to flash.
+//
+// There is deliberately no fallback path: if -device names a board that cannot
+// be uniquely identified among those attached, this fails. Falling back to
+// "the first device" would, under concurrent invocation, pile every station
+// onto whichever board happened to enumerate first — and unlike a bad read, a
+// misdirected flash destroys the wrong board's storage.
+func pickDevice(devs []device.Device, want string, out *reporter) (device.Device, int) {
+	if want == "" {
+		if len(devs) > 1 {
+			return device.Device{}, out.fail(exitInternal,
+				"%d boards attached — pass -device <id> to choose one (-list shows them)", len(devs))
+		}
+		return devs[0], exitOK
+	}
+
+	id, err := device.ParseID(want)
+	if err != nil {
+		return device.Device{}, out.fail(exitInternal, "%v", err)
+	}
+
+	var atPort []device.Device
+	for _, d := range devs {
+		if device.IDOf(d).SamePort(id) {
+			atPort = append(atPort, d)
+		}
+	}
+
+	switch len(atPort) {
+	case 0:
+		return device.Device{}, out.fail(exitDeviceAbsent,
+			"board %s is not attached — -list shows what is", want)
+	case 1:
+		if d := atPort[0]; d.VID == id.VID && d.PID == id.PID {
+			return d, exitOK
+		}
+		return device.Device{}, out.fail(exitDeviceAbsent,
+			"board %s is not attached: that socket holds VID=%04X PID=%04X, not VID=%04X PID=%04X",
+			want, atPort[0].VID, atPort[0].PID, id.VID, id.PID)
+	default:
+		return device.Device{}, out.fail(exitDeviceAbsent,
+			"board %s is not uniquely addressable: %d attached boards share that socket path", want, len(atPort))
+	}
+}
+
+// reporter renders progress and results as either human text or JSONL.
+type reporter struct {
+	w      io.Writer
+	asJSON bool
+	// listing suppresses the trailing PASS banner: -list answers a question,
+	// it does not perform an operation whose success needs announcing.
+	listing bool
+	lastPct int
+	failMsg string
+}
+
+func newReporter(w io.Writer, asJSON bool) *reporter {
+	return &reporter{w: w, asJSON: asJSON, lastPct: -1}
+}
+
+func (r *reporter) emit(v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(r.w, "%s\n", b)
+}
+
+func (r *reporter) device(id, chip, mode, img string) {
+	if r.asJSON {
+		r.emit(map[string]any{"event": "device", "id": id, "chip": chip, "mode": mode, "image": img})
+		return
+	}
+	fmt.Fprintf(r.w, "Board: %s  Chip: %s  Mode: %s  Image: %s\n", id, chip, mode, img)
+}
+
+func (r *reporter) listed(id, chip, mode string) {
+	if r.asJSON {
+		r.emit(map[string]any{"event": "board", "id": id, "chip": chip, "mode": mode})
+		return
+	}
+	fmt.Fprintf(r.w, "%s\t%s\t%s\n", id, chip, mode)
+}
+
+// progress reports the write as it advances. Percentages are derived from byte
+// counts and emitted only when the whole-number percentage changes, so they are
+// monotonic by construction — callers need no high-water mark of their own.
+func (r *reporter) progress(written, total int64) {
+	if total <= 0 {
+		return
+	}
+	pct := int(written * 100 / total)
+	if pct == r.lastPct {
+		return
+	}
+	r.lastPct = pct
+	if r.asJSON {
+		r.emit(map[string]any{"event": "progress", "written": written, "total": total, "percent": pct})
+		return
+	}
+	fmt.Fprintf(r.w, "\rWriting: %d%% (%d/%d bytes)", pct, written, total)
+	if pct == 100 {
+		fmt.Fprintln(r.w)
+	}
+}
+
+func (r *reporter) probed(id, chip string) {
+	if r.asJSON {
+		r.emit(map[string]any{"event": "probe", "id": id, "chip": chip, "ok": true})
+		return
+	}
+	fmt.Fprintf(r.w, "Board %s (%s) responded; storage untouched.\n", id, chip)
+}
+
+func (r *reporter) warn(format string, args ...any) {
+	if r.asJSON {
+		r.emit(map[string]any{"event": "warning", "message": fmt.Sprintf(format, args...)})
+		return
+	}
+	fmt.Fprintf(r.w, "  warning: "+format+"\n", args...)
+}
+
+// failBanner prints the "FAIL" line in text mode. JSON mode carries the reason
+// in the final result event instead.
+func (r *reporter) failBanner(msg string) {
+	if !r.asJSON {
+		fmt.Fprintf(r.w, "===== FAIL: %s =====\n", msg)
+	}
+}
+
+// fail records the reason and returns the exit code, so the final result event
+// can carry the message that actually caused it.
+func (r *reporter) fail(code int, format string, args ...any) int {
+	r.failMsg = fmt.Sprintf(format, args...)
+	r.failBanner(r.failMsg)
+	return code
+}
+
+func (r *reporter) result(code int, msg string) {
+	if msg != "" {
+		r.failMsg = msg
+	}
+	if r.asJSON {
+		ev := map[string]any{"event": "result", "ok": code == exitOK, "exit": code}
+		if r.failMsg != "" {
+			ev["error"] = r.failMsg
+		}
+		r.emit(ev)
+		return
+	}
+	switch {
+	case code != exitOK && msg != "":
+		r.failBanner(msg) // init failures that bypassed run()/fail()
+	case code == exitOK && !r.listing:
+		fmt.Fprintln(r.w, "===== PASS =====")
+	}
 }
