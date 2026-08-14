@@ -1,8 +1,9 @@
 #!/bin/sh
-# Copy the real upgrade_tool (darwin) and ONLY the supported loaders from the
-# reference repo into the embed directory. The loader prefixes below must mirror
-# internal/chipdb's table (one per supported, auto-detectable chip); loaders for
-# unsupported chips are deliberately not embedded.
+# Copy ONLY the supported loaders from the reference repo into the embed
+# directory. The loader prefixes below must mirror internal/chipdb's table (one
+# per supported, auto-detectable chip); loaders for unsupported chips are
+# deliberately not embedded. (The tool talks USB natively, so no upgrade_tool
+# binary is vendored.)
 set -e
 SRC="${1:?Usage: fetch_assets.sh <path to rockchip-flash-tool repo>}"
 DST="internal/resource/assets"
@@ -15,8 +16,6 @@ rk3126_loader rk3128_loader rk3188_loader rk3036_loader rk1808_loader rv110x_loa
 
 rm -rf "$DST/rkbin"
 mkdir -p "$DST/rkbin"
-cp "$SRC/tools/darwin/upgrade_tool" "$DST/upgrade_tool"
-chmod +x "$DST/upgrade_tool"
 
 for p in $PREFIXES; do
 	# Match "<prefix>_v*.bin" (versioned) — the runtime loader.Find guard rejects
@@ -26,4 +25,4 @@ for p in $PREFIXES; do
 	done
 done
 
-echo "assets injected: upgrade_tool + $(ls "$DST/rkbin" | wc -l | tr -d ' ') loaders"
+echo "assets injected: $(ls "$DST/rkbin" | wc -l | tr -d ' ') loaders"

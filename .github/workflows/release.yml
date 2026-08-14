@@ -18,6 +18,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: install libusb
+        # the tool reaches USB through libusb via cgo; runners do not ship it
+        run: brew install libusb
+
       - name: build universal2 (versioned)
         run: ./scripts/build.sh "$TAG"
         env:
