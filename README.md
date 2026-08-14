@@ -1,111 +1,165 @@
 # rockchip-flash-tool-cli
 
-A single-command **macOS** CLI that flashes Rockchip boards. Give it one firmware
-image; it auto-detects the device, chip, image format, and bootloader, then
-prints `===== PASS =====` or `===== FAIL: … =====`.
+A **macOS** CLI that writes a raw disk image to a Rockchip board over USB.
+It speaks the Rockchip USB download protocol directly — no external tool, no
+embedded third-party binary.
 
 ```
-rockchip-flash-tool-cli <image>
+rockchip-flash-tool-cli [-device <id>] [-json] <image>
 ```
 
-## Quick start (download & run — no build needed)
+Give it one image. If the board is in maskrom it downloads the matching loader,
+waits for that loader to come up, writes the image, and resets — one command, no
+steps. Point several processes at several boards to flash them in parallel.
 
-The prebuilt universal2 binary is attached to every GitHub Release under a
-stable name, so this always fetches the latest:
+## Addressing a board
+
+Boards are addressed by the physical socket they occupy, using the same id
+format as the DDR CLI so one opaque string works across both tools:
+
+```
+002-1.4-2207-350E-NA
+ │   │    │    │   └ serial number ("NA" when the board reports none, as in maskrom)
+ │   │    │    └ PID
+ │   │    └ VID
+ │   └ port chain (hub port path)
+ └ bus number
+```
+
+The second field is the **port chain**, not the USB address. Addresses are
+reassigned on every re-enumeration and two identical boards can swap them,
+which would make two different boards produce the same id. A port chain is
+stable across re-enumeration, across maskrom→loader transitions, and across
+replug into the same socket.
+
+`-list` prints attached boards in that format:
 
 ```sh
-BASE=rockchip-flash-tool-cli-macos-universal2.tar.gz
-URL=https://github.com/evtest-hash/rockchip-flash-tool-cli/releases/latest/download/$BASE
-curl -fsSLO "$URL"                    # keep the original name so the checksum verifies
-curl -fsSLO "$URL.sha256"
-shasum -a 256 -c "$BASE.sha256"       # integrity check → "OK"
-tar -xzf "$BASE"
-chmod +x rockchip-flash-tool-cli
-
-./rockchip-flash-tool-cli -h          # self-describing help (purpose, usage, exit codes, chips)
-./rockchip-flash-tool-cli <image>     # flash
+$ rockchip-flash-tool-cli -list
+002-1.1-2207-350B-NA	RK3588	Maskrom
+002-1.4-2207-350A-NA	RK3566/RK3568	Maskrom
 ```
 
-- The binary is ad-hoc signed and run directly from the shell, so there is **no
-  Gatekeeper prompt** (that prompt is a Finder/double-click behavior, not a
-  command-line exec behavior). `curl` downloads carry no quarantine flag either.
-- Run `./rockchip-flash-tool-cli -h` first — it prints everything below in one
-  command, so a caller (person or another tool) can self-discover usage.
+## Flashing several boards at once
 
-## Preconditions & safety
+Run **one process per board**, each with its own `-device`. The tool itself is
+strictly single-device; concurrency is the caller's to schedule.
 
-- **macOS only** (universal2 binary; x86_64 + arm64).
-- The board must be connected over USB and in **Maskrom or Loader mode**. If not,
-  the tool reports "no device" (exit 2) — enter Maskrom (hold the maskrom/recovery
-  button while plugging USB) or Loader (`adb reboot loader`) and retry.
-- Flashing **overwrites the board's storage and is irreversible.** Confirm the
-  image and the target board before running.
+```sh
+rockchip-flash-tool-cli -list | cut -f1 | \
+  xargs -P 8 -I{} rockchip-flash-tool-cli -device {} -json ./rootfs.img
+```
 
-## Result: check the exit code
+Instances share no mutable state: loaders are read from the embedded
+filesystem, nothing is written to disk, no lock file is taken, and the image is
+opened read-only, so many processes may stream the same file.
 
-`0` success · `1` usage/internal error · `2` no device or unsupported chip ·
-`3` image unreadable · `5` loader not found · `6` flash failed.
+### There is no fallback to "the first board"
+
+If `-device` names a board that is not attached, or the socket holds a board
+whose VID/PID disagree with the id, the run **fails**. It never falls back to
+another board — under concurrent invocation that would pile every station onto
+whichever board enumerated first, and a misdirected flash destroys the wrong
+board's storage.
+
+With several boards attached and no `-device`, the tool refuses rather than
+choosing arbitrarily.
+
+## Structured output
+
+`-json` emits newline-delimited JSON:
+
+```json
+{"event":"device","id":"002-1.4-2207-350E-NA","chip":"RK3588","mode":"Maskrom","image":"/tmp/rootfs.img"}
+{"event":"progress","written":8388608,"total":268435456,"percent":3}
+{"event":"result","ok":true,"exit":0}
+```
+
+Progress percentages come from byte counts and are emitted only when the whole
+number changes, so they are **monotonic by construction** — callers need no
+high-water mark of their own.
+
+## Exit codes
+
+| Code | Meaning |
+|-----:|---------|
+| 0 | success |
+| 1 | usage or internal error (includes "several boards attached, none chosen") |
+| 2 | no board attached at all, or unsupported chip |
+| 3 | image unreadable |
+| 4 | image format not supported (see below) |
+| 5 | loader not found for this chip |
+| 6 | the write failed |
+| 8 | **the requested board is not present** |
+
+8 is deliberately distinct from 2: "the board at this station is missing" is a
+station-level fault, while "no boards at all" points at the whole machine.
+
+## Diagnostics
+
+Three flags stop early for troubleshooting; none are needed for a normal flash:
+
+| Flag | Does |
+|------|------|
+| `-db` | hand the board its loader and stop — the loader handoff on its own |
+| `-probe` | confirm the board answers a command, without writing. A board in real maskrom (bootrom) does **not** answer; a board already running a loader does — useful because a running loader still reports maskrom over `bcdUSB`, so `-list` alone cannot tell the two apart |
+| `-debug` | trace every USB operation to stderr (entry sizes, CRCs, per-chunk timing, CBW fields, readiness polling) |
+
+## Scope
+
+- **Raw disk images only.** RK firmware containers (`RKFW`/`RKAF`) are refused
+  with exit 4: writing one needs partition-table and IDB handling this tool
+  does not implement.
+- The board must be in **maskrom** or **loader** mode. A maskrom board is
+  handed the matching loader first, then written once it comes back.
+- Flashing **overwrites the board's storage and is irreversible.**
 
 ## How it works
 
-It does not reimplement flashing — it orchestrates the official Rockchip
-`upgrade_tool` (embedded) and adds a fool-proof, zero-option shell:
+1. Enumerate over libusb; identify the chip by maskrom USB PID and the boot
+   stage by `bcdUSB` (`0x0200` maskrom, `0x0201` loader).
+2. If in maskrom, send the chip's loader: each 471 (DDR init) and 472
+   (usbplug) entry goes out as vendor control transfers in 4096-byte chunks
+   with a CRC-16/CCITT-FALSE trailer, honouring each entry's delay. Entry
+   payloads are sent byte-for-byte as stored in the container.
+3. Wait for the loader to come up: rebind **by port chain** (the USB address
+   changes across the handoff, the socket does not) and poll `TEST_UNIT_READY`
+   until the loader answers. A heavy loader is not ready the instant transfers
+   finish, and it still reports maskrom over `bcdUSB`, so the readiness signal is
+   a command response, not a fixed delay. (`rkdeveloptool` sidesteps this by
+   running `db` and `wl` as separate commands; folding them into one means
+   reproducing the wait `upgrade_tool`'s `DB` does internally.)
+4. Write the image with `WRITE_LBA` commands over the rockusb bulk channel
+   (USB mass-storage style CBW/CSW framing), then reset.
 
-1. **Detect** the device (`upgrade_tool LD`) and identify the chip by its
-   maskrom USB PID.
-2. **Classify** the image: header `RKFW`/`RKAF` → RK firmware; else → raw image.
-3. **Flash**: RK firmware → `UF` (image carries its own loader); raw image → in
-   Maskrom auto-download the matching loader (`DB`), then `WL 0`, then reset (`RD`).
-4. Success is determined **solely by `upgrade_tool`'s exit code** (0 = success);
-   progress is upgrade_tool's own output, passed straight through.
+## Build
 
-## Supported chips (auto-detected by USB PID)
-
-`RK3566/RK3568` · `RK3588` · `RK3528` · `RK3562` · `RK3576` · `RK3506` ·
-`RK3399` · `RK3368` · `RK3308` · `RK3326` · `RK3366` · `RK3328` ·
-`RK3228/RK3229` · `RK3288` · `RK3126` · `RK3128` · `RK3188` · `RK3036` ·
-`RK1808` · `RV1109`
-
-Chips whose maskrom PID collides with a sibling (e.g. RV1126/RV1106) or is
-unknown are intentionally out of scope — they cannot be auto-distinguished
-safely, and the tool never guesses a loader.
-
-> Note: RK3528 (0x350c) and RK3562 (0x350d) PID assignments are inferred (xrock +
-> elimination), not verified on real silicon.
-
-## Build from source (for development)
-
-Requirements: macOS, Go 1.26+. The embedded `upgrade_tool` and loaders are
-vendored, so a clean clone builds with no extra steps:
+Requires macOS, Go 1.26+, and libusb (`brew install libusb`).
 
 ```sh
-scripts/build.sh [version]   # → dist/rockchip-flash-tool-cli (universal2, ad-hoc signed)
-go build .                   # native-arch dev build
+scripts/build.sh [version]   # → dist/rockchip-flash-tool-cli, statically linked
+go build .                   # dev build, links libusb dynamically
+go test ./...
 ```
+
+`scripts/build.sh` links libusb from its static archive so the shipped binary
+has no external dependency. A universal2 binary needs a libusb archive
+containing both architectures; Homebrew ships only the host one, so the script
+builds host-only and says so. Note that libusb is LGPL-2.1 — distributing a
+statically linked binary carries the obligation to make relinking possible.
 
 ## Layout
 
 ```
-main.go              entry point + orchestration (+ self-describing -h/-version)
+main.go              CLI, device selection, exit codes, text/JSON reporting
+native.go            the flasher: ties USB, loaders and the protocol together
 internal/
-  image/             RK-vs-raw image detection
-  device/            upgrade_tool LD output parsing
+  usb/               minimal cgo binding to libusb (~10 entry points)
+  rkusb/             the Rockchip protocol: loader handoff, CBW/CSW, WriteLBA
+  rkloader/          rkbin loader container parser ("BOOT" and "LDR " variants)
+  device/            device identity and the shared id format
   chipdb/            PID → chip / loader-prefix table
-  loader/            pick the highest-version loader by prefix
-  tool/              upgrade_tool wrapper (exit-code success, pty pass-through)
-  resource/          go:embed + extract upgrade_tool and loaders to a tempdir
-    assets/          vendored upgrade_tool + rkbin loaders
-scripts/
-  build.sh           universal2 build + ad-hoc codesign
-  fetch_assets.sh    refresh the vendored upgrade_tool + loaders (occasional)
-.github/workflows/   CI (test + build) and Release (tag v* → signed universal2)
-```
-
-## Refreshing the embedded assets
-
-The vendored `upgrade_tool` and loaders change rarely. To refresh them from a
-reference `rockchip-flash-tool` checkout (only supported loaders are copied):
-
-```sh
-scripts/fetch_assets.sh /path/to/rockchip-flash-tool
+  loader/            pick the highest-version loader for a chip
+  image/             RK-container vs raw image detection
+  resource/          go:embed of the rkbin loaders
 ```
