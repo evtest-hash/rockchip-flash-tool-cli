@@ -16,7 +16,10 @@ set -e
 NAME=rockchip-flash-tool-cli
 VERSION="${1:-dev}"
 LDFLAGS="-s -w -X main.version=${VERSION}"
+# LIBUSB_A: static archive to link; LIBUSB_INCLUDE: its headers. Default to
+# Homebrew for local dev; CI overrides both to point at a universal archive.
 LIBUSB_A="${LIBUSB_A:-/opt/homebrew/lib/libusb-1.0.a}"
+LIBUSB_INCLUDE="${LIBUSB_INCLUDE:-/opt/homebrew/include}"
 HOST_ARCH=$(uname -m | sed 's/x86_64/amd64/')
 
 mkdir -p dist
@@ -26,6 +29,13 @@ if [ ! -f "$LIBUSB_A" ]; then
 	echo "       install it with 'brew install libusb', or set LIBUSB_A" >&2
 	exit 1
 fi
+
+# link_static.go carries only the frameworks; the archive path and headers come
+# through cgo's environment, so the same tag links brew's arm64 archive locally
+# or a universal archive in CI. clang -arch picks the matching slice from a fat
+# archive, so one CGO_LDFLAGS value serves both cross-builds.
+export CGO_CFLAGS="-I${LIBUSB_INCLUDE}"
+export CGO_LDFLAGS="${LIBUSB_A}"
 
 build_arch() {
 	arch=$1

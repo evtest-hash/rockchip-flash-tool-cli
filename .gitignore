@@ -8,6 +8,9 @@
 /.superpowers/
 *.log
 
-# NOTE: the embedded upgrade_tool + rkbin loaders under
-# internal/resource/assets/ ARE vendored (they change rarely), so the repo
-# builds from a clean clone. Refresh them with scripts/fetch_assets.sh.
+# NOTE: the rkbin loaders under internal/resource/assets/rkbin ARE vendored
+# (they change rarely), so the repo builds from a clean clone. Refresh them
+# with scripts/fetch_assets.sh.
+
+# Universal libusb archive built from source by scripts/libusb_universal.sh
+.libusb/
