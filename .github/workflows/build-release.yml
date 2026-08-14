@@ -123,29 +123,12 @@ jobs:
           arch -x86_64 "$BIN" -version
           arch -x86_64 "$BIN" -list
 
-  gate:
-    name: Artifact verified
-    if: always()
-    needs: smoke
-    runs-on: ubuntu-latest
-    steps:
-      - name: check smoke result
-        env:
-          SMOKE: ${{ needs.smoke.result }}
-        run: |
-          echo "smoke: $SMOKE"
-          {
-            echo "# Artifact verification"
-            echo "| Check | Result |"
-            echo "|---|---|"
-            echo "| macOS universal2 smoke | $SMOKE |"
-          } >> "$GITHUB_STEP_SUMMARY"
-          [ "$SMOKE" = "success" ] || { echo "::error::smoke test did not pass"; exit 1; }
-
   publish:
     name: Publish release
+    # Only on a tag, and only after smoke passes (needs enforces the order and
+    # the gate: a failed smoke means publish never runs).
     if: startsWith(github.ref, 'refs/tags/')
-    needs: gate
+    needs: smoke
     runs-on: macos-latest
     permissions:
       contents: write
