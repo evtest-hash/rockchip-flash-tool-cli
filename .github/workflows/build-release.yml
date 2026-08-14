@@ -33,9 +33,10 @@ jobs:
           fi
 
       - name: go vet
-        run: |
-          go vet ./...
-          go vet -tags staticusb ./...
+        # Default (dynamic) build covers all Go code. The only staticusb-specific
+        # file is link_static.go — cgo flags, no Go logic — and the real static
+        # link is exercised by the build step below.
+        run: go vet ./...
 
       - name: go test
         run: go test ./...
