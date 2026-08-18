@@ -285,9 +285,16 @@ func (h *Handle) bulk(ep uint8, buf []byte, timeout time.Duration) (int, error) 
 	return int(transferred), nil
 }
 
+// defaultTimeout backstops a caller that passes a non-positive deadline. libusb
+// reads 0 as "wait forever", which turns a device that has stopped answering
+// into a silent hang with no output and no error — the one failure mode this
+// package must not have. Callers pick their own protocol-appropriate deadline
+// (see rkusb); this only guarantees that one exists.
+const defaultTimeout = 30 * time.Second
+
 func ms(d time.Duration) int64 {
 	if d <= 0 {
-		return 0 // libusb treats 0 as "no timeout"
+		d = defaultTimeout
 	}
 	return d.Milliseconds()
 }
