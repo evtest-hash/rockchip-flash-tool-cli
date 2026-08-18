@@ -46,12 +46,25 @@ const (
 // the 16-bit count field allows. Safe to lower if a board proves fussy.
 const maxSectorsPerWrite = 128 // 64 KiB, = rkdeveloptool DEFAULT_RW_LBA
 
+// Transfer deadlines. Both references pass 0 here — rkdeveloptool defines
+// CMD_TIMEOUT as 0 and hands it to every bulk and control transfer, xrock does
+// the same for the maskrom control transfers — and 0 means libusb waits
+// forever. That turns any wire-level refusal into a silent hang: a maskrom
+// handed a payload it will not accept simply never completes the transfer, and
+// the process sits there with no output and no error.
 const (
-	// rkdeveloptool defines CMD_TIMEOUT as 0 and passes it to every bulk and
-	// control transfer; xrock passes 0 for the maskrom control transfers.
-	// Zero means no timeout.
-	controlTimeout = 0
-	bulkTimeout    = 0
+	// controlTimeout bounds one 4096-byte loader chunk. Measured ~3ms per chunk
+	// on RK3288, with one ~120ms outlier on an entry's final short chunk.
+	controlTimeout = 5 * time.Second
+
+	// bulkTimeout bounds one bulk transfer, which is at most a 64 KiB WriteLBA
+	// payload (see maxSectorsPerWrite). Generous because a slow eMMC can stall
+	// mid-write while it erases.
+	//
+	// It exceeds loaderReadyTimeout, so a readiness probe that hangs rather than
+	// failing outright can push that wait out to one bulkTimeout. Still bounded,
+	// and preferable to shortening the deadline that guards real writes.
+	bulkTimeout = 30 * time.Second
 )
 
 // Logger receives a trace of every wire operation. nil means no tracing.
