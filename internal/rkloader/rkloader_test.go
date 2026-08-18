@@ -1,6 +1,7 @@
 package rkloader
 
 import (
+	"crypto/rc4"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,10 +28,6 @@ func TestParseRK3588(t *testing.T) {
 	}
 	if l.ChipType != "3588" {
 		t.Errorf("ChipType=%q want 3588", l.ChipType)
-	}
-	// rk3588 sets rc4_flag, which means RC4 is DISABLED for it.
-	if l.RC4 {
-		t.Error("rk3588 sets rc4_flag, so payloads must go out untransformed")
 	}
 	if len(l.Code471) != 2 {
 		t.Errorf("len(Code471)=%d want 2", len(l.Code471))
@@ -137,28 +134,51 @@ func binaryPutU32(b []byte, v uint32) {
 	b[0], b[1], b[2], b[3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
 }
 
-// TestRC4FlagIsInverted pins the container flag's real meaning. Both reference
-// implementations read it the same way: rc4_flag SET means RC4 is DISABLED
-// (xrock: "if(header->rc4_flag) is_rc4on = 0", rkdeveloptool: "if(ucRc4Flag)
-// m_bRc4Disable = true"). Storing the raw flag under a name like "RC4" invites
-// exactly the inversion that would send every payload in the wrong form.
-func TestRC4FlagIsInverted(t *testing.T) {
-	// Newer SPL containers set the flag, so RC4 must NOT be applied.
+// TestRC4FlagDescribesStoredForm pins the container flag's real meaning against
+// the bytes themselves, not just against a constant. rc4_flag SET means RC4 was
+// disabled when the loader was merged, so entries are stored plaintext; cleared
+// means they are stored as RC4-ciphertext. Nothing transforms them afterwards —
+// the maskrom is handed exactly what the file holds — so getting this backwards
+// used to send an RK3288 BootROM decrypted blobs and hang the handoff.
+func TestRC4FlagDescribesStoredForm(t *testing.T) {
+	// Newer SPL container: flag set, entries stored in the clear. Its first 471
+	// entry is the "RKNS" USB header, readable without any transform.
 	l, err := Parse(load(t, "rk3588_spl_loader_v1.19.113.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.RC4 {
-		t.Error("rk3588 sets rc4_flag, so RC4 must be disabled")
+	if l.RC4Stored {
+		t.Error("rk3588 sets rc4_flag, so its entries are stored unencrypted")
 	}
-	// Older containers clear it, so RC4 must be applied on the way out.
-	l, err = Parse(load(t, "rk3399_loader_v1.30.130.bin"))
+	if got := string(l.Code471[0].Data[:4]); got != "RKNS" {
+		t.Errorf("rk3588 471[0] starts with %q, want %q — stored form is not plaintext", got, "RKNS")
+	}
+
+	// Older container: flag clear, entries stored encrypted. The RK3288 DDR blob
+	// only reveals its "RK32" magic once the fixed-key RC4 is undone.
+	l, err = Parse(load(t, "rk3288_loader_v1.12.263.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !l.RC4 {
-		t.Error("rk3399 clears rc4_flag, so RC4 must be enabled")
+	if !l.RC4Stored {
+		t.Error("rk3288 clears rc4_flag, so its entries are stored encrypted")
 	}
+	if got := string(l.Code471[0].Data[:4]); got == "RK32" {
+		t.Error("rk3288 471[0] is already plaintext; the container is expected to store ciphertext")
+	}
+	if got := string(rc4Fixed(l.Code471[0].Data)[:4]); got != "RK32" {
+		t.Errorf("rk3288 471[0] decrypts to %q, want %q", got, "RK32")
+	}
+}
+
+// rc4Fixed applies Rockchip's fixed-key RC4, the transform boot_merger used
+// when it wrote the older containers. Test-only: the download path never runs it.
+func rc4Fixed(data []byte) []byte {
+	key := []byte{124, 78, 3, 4, 85, 5, 9, 7, 45, 44, 123, 56, 23, 13, 23, 17}
+	c, _ := rc4.NewCipher(key) // never errors for a 16-byte key
+	out := make([]byte, len(data))
+	c.XORKeyStream(out, data)
+	return out
 }
 
 // TestEveryVendoredLoaderPassesItsCRC32: the container carries a CRC32 of the

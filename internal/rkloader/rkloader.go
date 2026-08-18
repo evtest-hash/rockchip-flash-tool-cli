@@ -55,12 +55,15 @@ type Entry struct {
 // the usbplug blobs; maskrom boot downloads them in that order.
 type Loader struct {
 	ChipType string // e.g. "3588"
-	// RC4 reports whether payloads must be RC4-transformed before being sent.
-	// It is the INVERSE of the container's rc4_flag: the flag being set means
-	// RC4 is disabled, as both reference implementations read it.
-	RC4     bool
-	Code471 []Entry
-	Code472 []Entry
+	// RC4Stored reports how the entry payloads are stored in this container:
+	// true means they are already RC4-ciphertext, false means plaintext. It is
+	// the INVERSE of the container's rc4_flag, the flag being set meaning RC4
+	// was disabled when the loader was merged.
+	//
+	// It describes storage only; nothing acts on it.
+	RC4Stored bool
+	Code471   []Entry
+	Code472   []Entry
 }
 
 func Parse(raw []byte) (*Loader, error) {
@@ -82,8 +85,8 @@ func Parse(raw []byte) (*Loader, error) {
 	}
 
 	l := &Loader{
-		ChipType: chipType(raw[offChipType : offChipType+4]),
-		RC4:      raw[offRC4Flag] == 0,
+		ChipType:  chipType(raw[offChipType : offChipType+4]),
+		RC4Stored: raw[offRC4Flag] == 0,
 	}
 
 	var err error

@@ -127,7 +127,7 @@ func TestDownloadPayloadLeavesLoaderImageUntouched(t *testing.T) {
 	second := file[2048:] // entry 1, starts exactly where entry 0 ends
 	want := append([]byte(nil), second...)
 
-	downloadPayload(first, false)
+	downloadPayload(first)
 
 	if !bytes.Equal(second, want) {
 		t.Fatalf("preparing entry 0 corrupted entry 1: first bytes now % x, want % x",
@@ -135,9 +135,15 @@ func TestDownloadPayloadLeavesLoaderImageUntouched(t *testing.T) {
 	}
 }
 
+// The payload prefix coming back byte-identical is the pin for a hang on
+// RK3288: the tool used to RC4 payloads whenever the container's rc4_flag was
+// clear, which DECRYPTED the already-encrypted 471/472 blobs those loaders ship
+// and left the BootROM stalled on the first 4096-byte chunk. rkdeveloptool's
+// maskrom path (RKU_DeviceRequest) copies the entry bytes and frames them,
+// nothing more.
 func TestDownloadPayloadAppendsBigEndianCRC(t *testing.T) {
 	data := []byte("123456789")
-	got := downloadPayload(data, false)
+	got := downloadPayload(data)
 
 	if len(got) != len(data)+2 {
 		t.Fatalf("len = %d, want %d", len(got), len(data)+2)
@@ -155,7 +161,7 @@ func TestDownloadPayloadAppendsBigEndianCRC(t *testing.T) {
 // taken, so the trailing transfer is never a lone byte. Matches upgrade_tool.
 func TestDownloadPayloadPadsAt4095(t *testing.T) {
 	data := make([]byte, 4095)
-	got := downloadPayload(data, false)
+	got := downloadPayload(data)
 
 	if len(got) != 4098 {
 		t.Fatalf("len = %d, want 4098 (4095 + 1 pad + 2 CRC)", len(got))
@@ -194,40 +200,5 @@ func TestCBWDirectionAndLengthPerOpcode(t *testing.T) {
 				t.Errorf("CDB length = %d, want %d", cbw[14], tc.cdbLen)
 			}
 		})
-	}
-}
-
-// TestRC4RoundTrips: Rockchip's obfuscation is plain RC4 with a fixed key, so
-// applying it twice returns the original bytes.
-func TestRC4RoundTrips(t *testing.T) {
-	orig := []byte("the quick brown fox jumps over the lazy dog")
-	buf := append([]byte(nil), orig...)
-
-	rc4Crypt(buf)
-	if bytes.Equal(buf, orig) {
-		t.Fatal("RC4 did not transform the data")
-	}
-	rc4Crypt(buf)
-	if !bytes.Equal(buf, orig) {
-		t.Fatal("RC4 is not self-inverse with a fixed key")
-	}
-}
-
-// TestDownloadPayloadAppliesRC4WhenEnabled checks the transform lands before
-// the CRC, matching xrock: rc4_crypt() runs on the payload, then the CRC is
-// taken over the transformed bytes.
-func TestDownloadPayloadAppliesRC4WhenEnabled(t *testing.T) {
-	data := []byte("0123456789abcdef")
-
-	plain := downloadPayload(data, false)
-	scrambled := downloadPayload(data, true)
-
-	if bytes.Equal(plain[:len(data)], scrambled[:len(data)]) {
-		t.Fatal("RC4 was not applied to the payload")
-	}
-	// The CRC must cover the transformed payload, not the original.
-	want := crc16(scrambled[:len(data)])
-	if scrambled[len(data)] != byte(want>>8) || scrambled[len(data)+1] != byte(want) {
-		t.Fatal("CRC must be taken after the RC4 transform")
 	}
 }

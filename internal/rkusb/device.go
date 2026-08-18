@@ -144,8 +144,8 @@ func (d *Device) Close() {
 // and 472 (usbplug) entries, then rebinds to the board once it has come up
 // running the loader — the fresh connection each rkdeveloptool command makes.
 //
-// Whether payloads are RC4-transformed on the way out is decided by the
-// container (see rkloader.Loader.RC4), matching xrock's rock_maskrom_upload_memory.
+// Entry payloads go out exactly as the container stores them; see
+// downloadPayload for why nothing may transform them.
 func (d *Device) DownloadLoader(l *rkloader.Loader) error {
 	// RKU_DeviceRequest refuses 0x471/0x472 unless the device is in maskrom.
 	// Without this guard the request is sent to a running loader, which does
@@ -153,16 +153,16 @@ func (d *Device) DownloadLoader(l *rkloader.Loader) error {
 	if !d.h.Info.Maskrom() {
 		return errors.New("device is not in maskrom; the loader handoff only applies to a maskrom device")
 	}
-	d.tracef("loader: chip=%s rc4=%v entries: 471=%d 472=%d", l.ChipType, l.RC4, len(l.Code471), len(l.Code472))
+	d.tracef("loader: chip=%s stored-rc4=%v entries: 471=%d 472=%d", l.ChipType, l.RC4Stored, len(l.Code471), len(l.Code472))
 	d.snapshot("before download")
 
 	for i, e := range l.Code471 {
-		if err := d.sendCode(codeEntry471, e, l.RC4); err != nil {
+		if err := d.sendCode(codeEntry471, e); err != nil {
 			return fmt.Errorf("471 entry %d (%s): %w", i, e.Name, err)
 		}
 	}
 	for i, e := range l.Code472 {
-		if err := d.sendCode(codeEntry472, e, l.RC4); err != nil {
+		if err := d.sendCode(codeEntry472, e); err != nil {
 			return fmt.Errorf("472 entry %d (%s): %w", i, e.Name, err)
 		}
 	}
@@ -204,13 +204,13 @@ func (d *Device) waitReady(timeout time.Duration) error {
 	}
 }
 
-func (d *Device) sendCode(code uint16, e rkloader.Entry, rc4 bool) error {
+func (d *Device) sendCode(code uint16, e rkloader.Entry) error {
 	if len(e.Data) == 0 {
 		return nil
 	}
-	buf := downloadPayload(e.Data, rc4)
-	d.tracef("entry %q: raw=%d bytes, on-wire=%d (crc %02X %02X), rc4=%v, delay=%dms, trailing-byte=%v",
-		e.Name, len(e.Data), len(buf), buf[len(buf)-2], buf[len(buf)-1], rc4, e.Delay, needsTrailingByte(len(e.Data)))
+	buf := downloadPayload(e.Data)
+	d.tracef("entry %q: raw=%d bytes, on-wire=%d (crc %02X %02X), delay=%dms, trailing-byte=%v",
+		e.Name, len(e.Data), len(buf), buf[len(buf)-2], buf[len(buf)-1], e.Delay, needsTrailingByte(len(e.Data)))
 
 	start := time.Now()
 	chunks := 0

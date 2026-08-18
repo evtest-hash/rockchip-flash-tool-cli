@@ -1,7 +1,6 @@
 package rkusb
 
 import (
-	"crypto/rc4"
 	"encoding/binary"
 	"fmt"
 )
@@ -103,13 +102,24 @@ func crc16(data []byte) uint16 {
 // downloadPayload builds the exact byte sequence for one maskrom code entry:
 // the payload, optionally padded, followed by its CRC-16 high byte then low byte.
 //
+// The payload goes out byte-for-byte as stored in the loader container. No RC4
+// is applied here, and that is deliberate: rkdeveloptool's maskrom path
+// (CRKDevice::DownloadBoot -> Boot_VendorRequest -> RKU_DeviceRequest) copies
+// the entry data straight out of the container and frames it with the CRC,
+// never touching it. Its Rc4DisableFlag is consulted only when building an ID
+// block to write into flash, which this tool does not do. The container already
+// stores each entry in the form its maskrom expects: chips whose rc4_flag is 0
+// (RK3288 and the other pre-SPL loaders) ship RC4-ciphertext, chips whose flag
+// is 1 (RK3588, RK356x, ...) ship plaintext. Transforming either one here
+// produces bytes the BootROM rejects.
+//
 // It ALWAYS allocates, and that is the point. Entry payloads are subslices of
 // the loader file and carry spare capacity running to the end of it, so
 // appending the CRC in place writes into the file's own backing array. Because
 // entries are stored back-to-back, those two bytes land on the first two bytes
 // of the next entry — the first blob goes out intact and every later one is
 // silently corrupt.
-func downloadPayload(data []byte, rc4 bool) []byte {
+func downloadPayload(data []byte) []byte {
 	n := len(data)
 	// upgrade_tool pads a payload sized 4095 mod 4096 with a single zero byte so
 	// that appending the CRC never leaves a lone trailing byte to transfer.
@@ -118,11 +128,6 @@ func downloadPayload(data []byte, rc4 bool) []byte {
 	}
 	buf := make([]byte, n+2)
 	copy(buf, data)
-	// The transform runs before padding and before the CRC, so the checksum
-	// covers exactly the bytes that go on the wire.
-	if rc4 {
-		rc4Crypt(buf[:len(data)])
-	}
 	sum := crc16(buf[:n])
 	buf[n] = byte(sum >> 8)
 	buf[n+1] = byte(sum)
@@ -134,16 +139,4 @@ func downloadPayload(data []byte, rc4 bool) []byte {
 // mod 4096, where payload+CRC lands exactly on a 4096 boundary.
 func needsTrailingByte(payloadLen int) bool {
 	return payloadLen%downloadChunk == downloadChunk-2
-}
-
-// Rockchip obfuscates maskrom payloads with RC4 under a fixed key. Whether it
-// is applied is decided by the loader container, not by this layer.
-var rc4Key = [16]byte{124, 78, 3, 4, 85, 5, 9, 7, 45, 44, 123, 56, 23, 13, 23, 17}
-
-// rc4Crypt transforms buf in place. RC4 is its own inverse, so the same call
-// both obfuscates a plaintext payload and recovers an obfuscated one; a fresh
-// cipher per call keeps the transform stateless from the caller's view.
-func rc4Crypt(buf []byte) {
-	c, _ := rc4.NewCipher(rc4Key[:]) // never errors for a 16-byte key
-	c.XORKeyStream(buf, buf)
 }
