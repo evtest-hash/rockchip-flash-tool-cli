@@ -1,16 +1,47 @@
 # rockchip-flash-tool-cli
 
-A **macOS** CLI that writes a raw disk image to a Rockchip board over USB.
-It speaks the Rockchip USB download protocol directly — no external tool, no
-embedded third-party binary.
+A **macOS and Linux** CLI for writing a raw disk image to a Rockchip board
+over USB. It speaks the Rockchip download protocol through libusb and embeds
+the supported loaders.
 
 ```
-rockchip-flash-tool-cli [-device <id>] [-json] <image>
+rockchip-flash-tool-cli [-device <id> [-usb-address <n>]] [-json] <image>
 ```
 
-Give it one image. If the board is in maskrom it downloads the matching loader,
-waits for that loader to come up, writes the image, and resets — one command, no
-steps. Point several processes at several boards to flash them in parallel.
+**Flashing overwrites the board’s storage.** Put all options before the image
+path. If the board is in maskrom, the tool downloads the matching loader,
+waits for it to respond, writes the image and resets the board.
+
+## Packages
+
+| Platform | Archive |
+| --- | --- |
+| macOS arm64 + x86_64 | `rockchip-flash-tool-cli-macos-universal2.tar.gz` |
+| Linux arm64 | `rockchip-flash-tool-cli-linux-arm64.tar.xz` |
+| Linux x86_64 | `rockchip-flash-tool-cli-linux-x86_64.tar.xz` |
+
+Linux builds target glibc and use the system libusb. On Debian or Ubuntu,
+install the runtime package and verify the archive with its companion
+`.sha256` file. For x86_64, replace `arm64` below with `x86_64`.
+
+```sh
+sudo apt-get install libusb-1.0-0 xz-utils
+sha256sum -c rockchip-flash-tool-cli-linux-arm64.tar.xz.sha256
+tar -xJf rockchip-flash-tool-cli-linux-arm64.tar.xz
+./rockchip-flash-tool-cli -list -json
+```
+
+The operator needs read/write access to the USB device before and after
+the loader handoff. On a dedicated station with a trusted `plugdev` group,
+one option is to install this rule in `/etc/udev/rules.d/70-rockchip-flash.rules`.
+
+```udev
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2207", GROUP="plugdev", MODE="0660"
+```
+
+This grants the group access to all Rockchip USB devices with VID 2207.
+Run `sudo udevadm control --reload-rules` and reconnect the board. After
+adding a user to the group, log out and back in.
 
 ## Addressing a board
 
@@ -26,11 +57,9 @@ format as the DDR CLI so one opaque string works across both tools:
  └ bus number
 ```
 
-The second field is the **port chain**, not the USB address. Addresses are
-reassigned on every re-enumeration and two identical boards can swap them,
-which would make two different boards produce the same id. A port chain is
-stable across re-enumeration, across maskrom→loader transitions, and across
-replug into the same socket.
+The **port chain** identifies the physical socket across re-enumeration.
+The USB address can change after a reboot or a replug. A serial suffix may
+be absent in maskrom, so selection uses the bus, port chain, VID and PID.
 
 `-list` prints attached boards in that format:
 
@@ -39,6 +68,30 @@ $ rockchip-flash-tool-cli -list
 002-1.1-2207-350B-NA	RK3588	Maskrom
 002-1.4-2207-350A-NA	RK3566/RK3568	Maskrom
 ```
+
+The list excludes running-system USB functions such as ADB
+(`2207:0006`). It shows unknown RockUSB PIDs for diagnostics. Flashing
+requires a supported chip and a matching loader.
+
+### Guard against a board change
+
+`-list -json` adds a numeric `usbAddress` to each `board` event. To bind
+an operation to that enumeration, supply `-device` and `-usb-address`
+(decimal 1–127). Both one- and two-dash flag forms are accepted.
+
+```sh
+./rockchip-flash-tool-cli -device 001-1.1-2207-350A-NA -usb-address 6 -json ./rootfs.img
+```
+
+After a DDR probe that reboots the board, use the DDR CLI's
+`returnedAddress` for the same device ID. If the field is absent, stop and
+confirm the board again. A missing or changed selection fails before writing.
+The tool rechecks the enumeration on open even when the flag is omitted.
+
+The loader can re-enumerate at a new address after download. The tool only
+reconnects to a unique device on the original bus and full port chain with the
+same VID/PID, then verifies loader readiness. Never swap boards during a run.
+USB addresses can be reused and cannot prove board identity across a reset.
 
 ## Flashing several boards at once
 
@@ -70,7 +123,7 @@ choosing arbitrarily.
 `-json` emits newline-delimited JSON:
 
 ```json
-{"event":"device","id":"002-1.4-2207-350E-NA","chip":"RK3588","mode":"Maskrom","image":"/tmp/rootfs.img"}
+{"event":"device","id":"002-1.4-2207-350E-NA","usbAddress":6,"chip":"RK3576","mode":"Maskrom","image":"/tmp/rootfs.img"}
 {"event":"progress","written":8388608,"total":268435456,"percent":3}
 {"event":"result","ok":true,"exit":0}
 ```
@@ -90,7 +143,7 @@ high-water mark of their own.
 | 4 | image format not supported (see below) |
 | 5 | loader not found for this chip |
 | 6 | the write failed |
-| 8 | **the requested board is not present** |
+| 8 | requested board absent, ambiguous or changed, including a mismatched USB address |
 
 8 is deliberately distinct from 2: "the board at this station is missing" is a
 station-level fault, while "no boards at all" points at the whole machine.
@@ -134,7 +187,22 @@ Three flags stop early for troubleshooting; none are needed for a normal flash:
 
 ## Build
 
-Requires macOS, Go 1.26+, and libusb (`brew install libusb`).
+Use Go 1.26.1 or later with cgo enabled. The project includes the loaders.
+
+### Linux
+
+Build natively on each target architecture.
+
+```sh
+sudo apt-get install build-essential pkg-config libusb-1.0-0-dev xz-utils
+go vet ./...
+go test ./...
+scripts/package-linux.sh [version]   # binary, .tar.xz and .sha256 in dist/
+```
+
+### macOS
+
+Install libusb with `brew install libusb`.
 
 ```sh
 scripts/build.sh [version]   # → dist/rockchip-flash-tool-cli, statically linked
@@ -147,6 +215,15 @@ has no external dependency. A universal2 binary needs a libusb archive
 containing both architectures; Homebrew ships only the host one, so the script
 builds host-only and says so. Note that libusb is LGPL-2.1 — distributing a
 statically linked binary carries the obligation to make relinking possible.
+
+## CI and release
+
+Pushes to `feat/linux-cross-platform` and `main`, pull requests targeting
+`main` and manual runs build artifacts for all three platforms. Download
+`macos-universal2`, `linux-arm64` and `linux-x86_64` from the Actions run.
+Each contains an archive and its checksum. Test these packages on the
+intended hardware before merging. Only a pushed `v*` tag whose commit is
+already on `main` can publish a release after all platform checks pass.
 
 ## Layout
 

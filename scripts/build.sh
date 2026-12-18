@@ -34,7 +34,7 @@ fi
 # through cgo's environment, so the same tag links brew's arm64 archive locally
 # or a universal archive in CI. clang -arch picks the matching slice from a fat
 # archive, so one CGO_LDFLAGS value serves both cross-builds.
-export CGO_CFLAGS="-I${LIBUSB_INCLUDE}"
+export CGO_CFLAGS="-I${LIBUSB_INCLUDE}/libusb-1.0"
 export CGO_LDFLAGS="${LIBUSB_A}"
 
 build_arch() {

@@ -1,4 +1,4 @@
-//go:build staticusb
+//go:build darwin && staticusb
 
 package usb
 

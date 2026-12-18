@@ -1,20 +1,23 @@
-// Command rockchip-flash-tool-cli: flash a Rockchip board over USB (macOS only).
+// Command rockchip-flash-tool-cli: flash a Rockchip board over USB (macOS and Linux).
 package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/chipdb"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/device"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/image"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/resource"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/rkusb"
+	"github.com/focalcrest/rockchip-flash-tool-cli/internal/usb"
 )
 
 // Exit codes. 0/2/3/5/6 keep the meanings callers already map their verdicts
@@ -51,8 +54,10 @@ type options struct {
 	// attached board"; with more than one attached it is an error rather than an
 	// arbitrary choice.
 	device string
-	list   bool
-	json   bool
+	// nil means omitted. An empty value supplied by a script must fail closed.
+	usbAddress *string
+	list       bool
+	json       bool
 	// probe exercises everything up to the loader handoff and one command
 	// round-trip, then stops without writing. It answers "can this station
 	// talk to this board" without consuming the board.
@@ -66,14 +71,14 @@ type options struct {
 
 var version = "dev"
 
-const usageText = `rockchip-flash-tool-cli — flash a Rockchip board over USB (macOS only).
+const usageText = `rockchip-flash-tool-cli — flash a Rockchip board over USB (macOS and Linux).
 
 Give it one raw disk image; it detects the board, and if the board is in maskrom
 it downloads the matching loader first, then writes the image and resets — all in
 one command. Talks the Rockchip USB protocol directly; no external tool required.
 
 Usage:
-  rockchip-flash-tool-cli [-device <id>] [-json] <image>
+  rockchip-flash-tool-cli [-device <id> [-usb-address <n>]] [-json] <image>
   rockchip-flash-tool-cli -list [-json]
   rockchip-flash-tool-cli -version | -h
 
@@ -86,6 +91,9 @@ Options:
   -device <id>  board to flash, as bus-portchain-VID-PID-serial
                 (e.g. 002-1.4-2207-350E-NA). Required when more than one
                 board is attached; the tool never picks one for you.
+  -usb-address <n>
+                require the selected board's current USB address (decimal 1-127)
+                from -list -json or DDR returnedAddress. Requires -device.
   -list         print attached boards, one per line: <id> <chip> <mode>
   -json         emit newline-delimited JSON instead of plain text
   -debug        trace every USB operation to stderr
@@ -101,7 +109,7 @@ Exit codes:
   0 success                        1 usage/internal error
   2 no device / unsupported chip   3 image unreadable
   4 image format not supported     5 loader not found
-  6 flash failed                   8 requested board not present
+  6 flash failed                   8 requested board absent or changed
 
 Example:
   rockchip-flash-tool-cli ./rootfs.img
@@ -122,6 +130,10 @@ func main() {
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
 	var opts options
 	flag.StringVar(&opts.device, "device", "", "id of the board to flash (see -list)")
+	flag.Func("usb-address", "expected USB address (1-127)", func(v string) error {
+		opts.usbAddress = &v
+		return nil
+	})
 	flag.BoolVar(&opts.list, "list", false, "list attached boards")
 	flag.BoolVar(&opts.probe, "probe", false, "check the board responds, without writing anything")
 	flag.BoolVar(&opts.debug, "debug", false, "trace every USB operation to stderr")
@@ -146,9 +158,8 @@ func main() {
 		out.result(exitInternal, fmt.Sprintf("initialization failed: %v", err))
 		os.Exit(exitInternal)
 	}
-	defer tl.Close()
-
 	code := run(flag.Args(), tl, out, opts)
+	tl.Close()
 	out.result(code, "")
 	os.Exit(code)
 }
@@ -156,13 +167,26 @@ func main() {
 func embeddedRKBin() (fs.FS, error) { return resource.RKBin() }
 
 func run(args []string, tl flasher, out *reporter, opts options) int {
+	var expected uint64
+	if opts.usbAddress != nil {
+		addr, err := strconv.ParseUint(*opts.usbAddress, 10, 7)
+		if err != nil || addr == 0 || opts.device == "" || opts.list {
+			return out.fail(exitInternal, "-usb-address requires a decimal address (1-127) and -device, without -list")
+		}
+		expected = addr
+	}
+	// Go stops parsing flags at the first positional argument. Reject trailing
+	// options so a misplaced -device or -usb-address can never be ignored.
+	diagnostic := opts.list || opts.probe || opts.db
+	if diagnostic && len(args) != 0 || !diagnostic && len(args) != 1 {
+		return out.fail(exitInternal, "place all options before the image path and omit the image for diagnostics")
+	}
 	if opts.list {
 		return listDevices(tl, out)
 	}
 
-	// -probe and -db ask about / act on the board, and need no image.
 	var img string
-	if !opts.probe && !opts.db {
+	if !diagnostic {
 		img = args[0]
 		if _, err := os.Stat(img); err != nil {
 			return out.fail(exitBadImage, "image is not readable (%s)", img)
@@ -193,15 +217,22 @@ func run(args []string, tl flasher, out *reporter, opts options) int {
 		return code
 	}
 
+	if expected != 0 && dev.Address != uint8(expected) {
+		return out.fail(exitDeviceAbsent, "board %s USB address changed (expected %d, found %d)", opts.device, expected, dev.Address)
+	}
+
 	chip, ok := chipdb.ByPID(dev.PID)
 	if !ok {
 		return out.fail(exitNoDevice, "unsupported or unidentifiable chip (PID=0x%04X)", dev.PID)
 	}
 
 	if err := tl.SelectDevice(dev); err != nil {
+		if errors.Is(err, usb.ErrNotFound) {
+			return out.fail(exitDeviceAbsent, "board %s disappeared or changed before open", device.IDOf(dev))
+		}
 		return out.fail(exitNoDevice, "could not open the board: %v", err)
 	}
-	out.device(device.IDOf(dev).String(), chip.Name, string(dev.Mode), img)
+	out.device(device.IDOf(dev).String(), chip.Name, string(dev.Mode), img, dev.Address)
 
 	// -db and -probe are standalone diagnostic commands that stop early.
 	if opts.db {
@@ -250,7 +281,7 @@ func listDevices(tl flasher, out *reporter) int {
 		if chip, ok := chipdb.ByPID(d.PID); ok {
 			name = chip.Name
 		}
-		out.listed(device.IDOf(d).String(), name, string(d.Mode))
+		out.listed(device.IDOf(d).String(), name, string(d.Mode), d.Address)
 	}
 	return exitOK
 }
@@ -323,17 +354,17 @@ func (r *reporter) emit(v any) {
 	fmt.Fprintf(r.w, "%s\n", b)
 }
 
-func (r *reporter) device(id, chip, mode, img string) {
+func (r *reporter) device(id, chip, mode, img string, address uint8) {
 	if r.asJSON {
-		r.emit(map[string]any{"event": "device", "id": id, "chip": chip, "mode": mode, "image": img})
+		r.emit(map[string]any{"event": "device", "id": id, "usbAddress": address, "chip": chip, "mode": mode, "image": img})
 		return
 	}
 	fmt.Fprintf(r.w, "Board: %s  Chip: %s  Mode: %s  Image: %s\n", id, chip, mode, img)
 }
 
-func (r *reporter) listed(id, chip, mode string) {
+func (r *reporter) listed(id, chip, mode string, address uint8) {
 	if r.asJSON {
-		r.emit(map[string]any{"event": "board", "id": id, "chip": chip, "mode": mode})
+		r.emit(map[string]any{"event": "board", "id": id, "usbAddress": address, "chip": chip, "mode": mode})
 		return
 	}
 	fmt.Fprintf(r.w, "%s\t%s\t%s\n", id, chip, mode)

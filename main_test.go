@@ -11,6 +11,7 @@ import (
 
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/chipdb"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/device"
+	"github.com/focalcrest/rockchip-flash-tool-cli/internal/usb"
 )
 
 type fakeTool struct {
@@ -20,12 +21,13 @@ type fakeTool struct {
 	selected string // id of the board bound via SelectDevice, "" if never called
 	probed   bool
 	probeErr error
+	openErr  error
 }
 
 func (f *fakeTool) ListDevices() ([]device.Device, error) { return f.devs, nil }
 func (f *fakeTool) SelectDevice(d device.Device) error {
 	f.selected = device.IDOf(d).String()
-	return nil
+	return f.openErr
 }
 func (f *fakeTool) DownloadBoot(chipdb.Entry) error { f.db = true; return nil }
 func (f *fakeTool) Probe() error                    { f.probed = true; return f.probeErr }
@@ -47,8 +49,8 @@ func rawImage(t *testing.T) string {
 // same hub. Different chips make it unmistakable which one was addressed.
 func twoBoards() []device.Device {
 	return []device.Device{
-		{Bus: 2, Ports: []uint8{1, 1}, VID: 0x2207, PID: 0x350b, Mode: device.Maskrom}, // RK3588
-		{Bus: 2, Ports: []uint8{1, 4}, VID: 0x2207, PID: 0x350a, Mode: device.Maskrom}, // RK3566
+		{Bus: 2, Ports: []uint8{1, 1}, Address: 3, VID: 0x2207, PID: 0x350b, Mode: device.Maskrom}, // RK3588
+		{Bus: 2, Ports: []uint8{1, 4}, Address: 4, VID: 0x2207, PID: 0x350a, Mode: device.Maskrom}, // RK3566
 	}
 }
 
@@ -253,7 +255,7 @@ func TestRun_RKFirmwareIsRefused(t *testing.T) {
 
 func TestRun_UnsupportedPID(t *testing.T) {
 	f := &fakeTool{devs: []device.Device{
-		{Bus: 2, Ports: []uint8{1, 1}, PID: 0x110c, Mode: device.Maskrom},
+		{Bus: 2, Ports: []uint8{1, 1}, VID: 0x2207, PID: 0x110c, Mode: device.Maskrom},
 	}}
 	out, _ := textOut()
 	if code := run([]string{rawImage(t)}, f, out, options{}); code != exitNoDevice {
@@ -371,7 +373,7 @@ func TestJSONListEmitsOneObjectPerBoard(t *testing.T) {
 	if len(evs) != 2 {
 		t.Fatalf("got %d events, want 2: %v", len(evs), evs)
 	}
-	if evs[0]["id"] != boardA || evs[0]["event"] != "board" {
+	if evs[0]["id"] != boardA || evs[0]["event"] != "board" || evs[0]["usbAddress"] != float64(3) {
 		t.Fatalf("unexpected first event: %v", evs[0])
 	}
 }
@@ -437,5 +439,98 @@ func TestJSONSuccessResult(t *testing.T) {
 	last := evs[len(evs)-1]
 	if last["ok"] != true || last["exit"].(float64) != 0 {
 		t.Fatalf("unexpected result: %v", last)
+	}
+}
+
+func TestUSBAddressGuard(t *testing.T) {
+	img := rawImage(t)
+	for _, tc := range []struct {
+		id, addr string
+		want     int
+	}{
+		{boardB, "004", exitOK},
+		{boardB, "3", exitDeviceAbsent},
+		{boardB, "127", exitDeviceAbsent},
+		{"", "3", exitInternal},
+		{boardB, "", exitInternal},
+		{boardB, "0", exitInternal},
+		{boardB, "128", exitInternal},
+		{boardB, "0x4", exitInternal},
+		{boardB, "-1", exitInternal},
+	} {
+		t.Run(tc.id+"_"+tc.addr, func(t *testing.T) {
+			f := &fakeTool{devs: twoBoards()}
+			var buf bytes.Buffer
+			out := newReporter(&buf, true)
+			code := run([]string{img}, f, out, options{device: tc.id, usbAddress: &tc.addr})
+			out.result(code, "")
+			events := jsonEvents(t, &buf)
+			if code != tc.want || events[len(events)-1]["exit"] != float64(tc.want) {
+				t.Fatalf("exit=%d want %d: %s", code, tc.want, buf.String())
+			}
+			if code != exitOK && f.touched() {
+				t.Fatal("address mismatch reached board")
+			}
+			if code == exitOK && (f.selected != boardB || !f.wl || events[0]["usbAddress"] != float64(4)) {
+				t.Fatalf("unexpected target: %s", buf.String())
+			}
+		})
+	}
+}
+
+func TestUSBAddressGuardDiagnostics(t *testing.T) {
+	addr := "5"
+	for _, opts := range []options{{db: true}, {probe: true}} {
+		opts.device, opts.usbAddress = boardB, &addr
+		f := &fakeTool{devs: twoBoards()}
+		out, _ := textOut()
+		if got := run(nil, f, out, opts); got != exitDeviceAbsent || f.touched() {
+			t.Fatalf("unsafe diagnostic, exit=%d", got)
+		}
+	}
+}
+
+func TestUSBAddressChangedBeforeOpen(t *testing.T) {
+	f := &fakeTool{devs: twoBoards(), openErr: usb.ErrNotFound}
+	out, _ := textOut()
+	if got := run([]string{rawImage(t)}, f, out, options{device: boardA}); got != exitDeviceAbsent || f.db || f.wl || f.rd {
+		t.Fatalf("expected exit 8 before handoff, got %d", got)
+	}
+}
+
+func TestTrailingSelectionCannotBeIgnored(t *testing.T) {
+	f := &fakeTool{devs: twoBoards()[:1]}
+	out, _ := textOut()
+	if got := run([]string{rawImage(t), "--device", boardB, "--usb-address", "4"}, f, out, options{}); got != exitInternal || f.touched() {
+		t.Fatalf("trailing arguments ignored, exit=%d", got)
+	}
+}
+
+func TestDownloadDevicesExcludesGadgetsAndKeepsUnknownRockUSB(t *testing.T) {
+	infos := []usb.Info{
+		{VID: 0x2207, PID: 0x0006, BCDUSB: 0x0201},
+		{VID: 0x2207, PID: 0x0006, BCDUSB: 0x0320},
+		{VID: 0x2207, PID: 0x0000},
+		{VID: 0x2207, PID: 0x0010},
+		{VID: 0x2207, PID: 0x0016},
+		{VID: 0x0001, PID: 0x350a},
+	}
+	if got := downloadDevices(infos); len(got) != 0 {
+		t.Fatalf("reported non-RockUSB devices: %+v", got)
+	}
+	infos = append(infos,
+		usb.Info{Bus: 1, Ports: []uint8{1, 1}, Address: 6, VID: 0x2207, PID: 0x350a, BCDUSB: 0x0200},
+		usb.Info{Bus: 1, Ports: []uint8{1, 2}, Address: 7, VID: 0x2207, PID: 0x110c, BCDUSB: 0x0201})
+	got := downloadDevices(infos)
+	if len(got) != 2 || got[0].Mode != device.Maskrom || got[0].Address != 6 || got[1].Mode != device.Loader || got[1].PID != 0x110c {
+		t.Fatalf("wrong download candidates: %+v", got)
+	}
+	f := &fakeTool{devs: got}
+	out, buf := textOut()
+	if code := run(nil, f, out, options{list: true}); code != exitOK || !strings.Contains(buf.String(), "PID=0x110C") {
+		t.Fatalf("unknown RockUSB PID missing from list: %s", buf.String())
+	}
+	if code := run([]string{rawImage(t)}, f, out, options{device: "001-1.2-2207-110C-NA"}); code != exitNoDevice || f.touched() {
+		t.Fatalf("unknown PID reached write path, exit=%d", code)
 	}
 }

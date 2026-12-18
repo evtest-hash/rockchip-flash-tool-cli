@@ -6,11 +6,11 @@
 // Devices are addressed by bus number plus USB port chain — the physical
 // socket path. Port chains survive re-enumeration, mode switches and replug,
 // whereas USB addresses are reassigned and can swap between two identical
-// boards, so addresses are never used for addressing here.
+// boards. Addresses only guard against a change after selection.
 package usb
 
 /*
-#include <libusb-1.0/libusb.h>
+#include <libusb.h>
 */
 import "C"
 
@@ -27,11 +27,12 @@ const maxPortDepth = 8
 // Info describes one attached device. It holds no C pointers, so it stays
 // valid after the underlying libusb device list is freed.
 type Info struct {
-	Bus    uint8
-	Ports  []uint8
-	VID    uint16
-	PID    uint16
-	BCDUSB uint16
+	Bus     uint8
+	Address uint8
+	Ports   []uint8
+	VID     uint16
+	PID     uint16
+	BCDUSB  uint16
 }
 
 // Maskrom reports whether the device is in maskrom (bootrom) mode rather than
@@ -54,6 +55,11 @@ func (i Info) SamePort(o Info) bool {
 		}
 	}
 	return true
+}
+
+func (i Info) sameEnumeration(want Info) bool {
+	return i.SamePort(want) && i.VID == want.VID && i.PID == want.PID &&
+		i.Address != 0 && i.Address == want.Address && i.BCDUSB == want.BCDUSB
 }
 
 type Context struct{ ctx *C.libusb_context }
@@ -110,11 +116,12 @@ func describe(d *C.libusb_device, vid uint16) (Info, bool) {
 		chain[i] = uint8(ports[i])
 	}
 	return Info{
-		Bus:    uint8(C.libusb_get_bus_number(d)),
-		Ports:  chain,
-		VID:    uint16(desc.idVendor),
-		PID:    uint16(desc.idProduct),
-		BCDUSB: uint16(desc.bcdUSB),
+		Bus:     uint8(C.libusb_get_bus_number(d)),
+		Address: uint8(C.libusb_get_device_address(d)),
+		Ports:   chain,
+		VID:     uint16(desc.idVendor),
+		PID:     uint16(desc.idProduct),
+		BCDUSB:  uint16(desc.bcdUSB),
 	}, true
 }
 
@@ -130,12 +137,12 @@ type Handle struct {
 	Info    Info
 }
 
-// Open finds the device occupying the given socket and opens it. The lookup is
-// by port chain, so it is unaffected by address reassignment.
+// Open checks that the socket still holds the exact enumeration just selected.
+// Callers must take a fresh snapshot after an expected mode change.
 //
 // class/sub/proto select the interface to bind: Rockchip's rockusb interface is
 // vendor class 0xFF, subclass 6, protocol 5 in both maskrom and loader mode.
-func (c *Context) Open(bus uint8, ports []uint8, class, sub, proto uint8) (*Handle, error) {
+func (c *Context) Open(want Info, class, sub, proto uint8) (*Handle, error) {
 	var list **C.libusb_device
 	n := C.libusb_get_device_list(c.ctx, &list)
 	if n < 0 {
@@ -143,10 +150,9 @@ func (c *Context) Open(bus uint8, ports []uint8, class, sub, proto uint8) (*Hand
 	}
 	defer C.libusb_free_device_list(list, 1)
 
-	want := Info{Bus: bus, Ports: ports}
 	for _, d := range unsafe.Slice(list, int(n)) {
 		info, ok := describe(d, 0)
-		if !ok || !info.SamePort(want) {
+		if !ok || !info.sameEnumeration(want) {
 			continue
 		}
 		return openDevice(d, info, class, sub, proto)

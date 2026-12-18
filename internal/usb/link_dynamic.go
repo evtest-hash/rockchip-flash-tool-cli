@@ -1,13 +1,12 @@
-//go:build !staticusb
+//go:build !darwin || !staticusb
 
 package usb
 
-// Development builds link libusb dynamically, which needs it installed
-// (brew install libusb). Release builds use the staticusb tag instead so the
-// shipped binary carries no external dependency.
+// Linux uses the system libusb. macOS development builds use Homebrew.
 
 /*
-#cgo CFLAGS: -I/opt/homebrew/include
-#cgo LDFLAGS: -L/opt/homebrew/lib -lusb-1.0
+#cgo linux pkg-config: libusb-1.0
+#cgo darwin CFLAGS: -I/opt/homebrew/include/libusb-1.0 -I/usr/local/include/libusb-1.0
+#cgo darwin LDFLAGS: -L/opt/homebrew/lib -L/usr/local/lib -lusb-1.0
 */
 import "C"

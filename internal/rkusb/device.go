@@ -72,12 +72,11 @@ type Logger func(format string, args ...any)
 
 // Device is one board, addressed by the physical socket it occupies.
 type Device struct {
-	ctx   *usb.Context
-	bus   uint8
-	ports []uint8
-	h     *usb.Handle
-	tag   uint32
-	log   Logger
+	ctx    *usb.Context
+	target usb.Info
+	h      *usb.Handle
+	tag    uint32
+	log    Logger
 }
 
 // SetLogger enables a wire-level trace. It exists so a single hardware run
@@ -107,7 +106,7 @@ func (d *Device) snapshot(when string) {
 			mode = "Maskrom"
 		}
 		mark := "  "
-		if i.SamePort(usb.Info{Bus: d.bus, Ports: d.ports}) {
+		if i.SamePort(d.target) {
 			mark = "->"
 		}
 		d.tracef("  %s bus snapshot (%s): bus=%d ports=%v VID=%04X PID=%04X bcdUSB=%04X %s",
@@ -116,23 +115,17 @@ func (d *Device) snapshot(when string) {
 }
 
 // Open binds to the board in the given socket. The caller keeps owning ctx.
-func Open(ctx *usb.Context, bus uint8, ports []uint8) (*Device, error) {
-	d := &Device{ctx: ctx, bus: bus, ports: ports}
-	if err := d.reopen(); err != nil {
+func Open(ctx *usb.Context, target usb.Info) (*Device, error) {
+	d := &Device{ctx: ctx, target: target}
+	if err := d.bind(target); err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
-// reopen re-resolves the handle after the device re-enumerates. The lookup is
-// by port chain, so the board's USB address changing across the transition —
-// which it does — cannot redirect us to a different board.
-func (d *Device) reopen() error {
-	if d.h != nil {
-		d.h.Close()
-		d.h = nil
-	}
-	h, err := d.ctx.Open(d.bus, d.ports, ifaceClass, ifaceSubClass, ifaceProtocol)
+// Bind to exactly one enumeration, including its current address and bcdUSB.
+func (d *Device) bind(info usb.Info) error {
+	h, err := d.ctx.Open(info, ifaceClass, ifaceSubClass, ifaceProtocol)
 	if err != nil {
 		return err
 	}
@@ -144,6 +137,27 @@ func (d *Device) reopen() error {
 	}
 	d.h = h
 	return nil
+}
+
+var errTargetChanged = errors.New("ambiguous or changed device on the original USB port")
+
+// The loader can change both address and bcdUSB. Rediscover it only at the
+// original socket, retaining VID/PID. TestUnitReady establishes readiness.
+func loaderCandidate(target usb.Info, list []usb.Info) (usb.Info, error) {
+	var found usb.Info
+	for _, info := range list {
+		if !target.SamePort(info) {
+			continue
+		}
+		if found.VID != 0 || info.VID != target.VID || info.PID != target.PID {
+			return usb.Info{}, errTargetChanged
+		}
+		found = info
+	}
+	if found.Address == 0 {
+		return usb.Info{}, usb.ErrNotFound
+	}
+	return found, nil
 }
 
 func (d *Device) Close() {
@@ -201,7 +215,18 @@ func (d *Device) waitReady(timeout time.Duration) error {
 	const poll = 200 * time.Millisecond
 	deadline := time.Now().Add(timeout)
 	for attempt := 1; ; attempt++ {
-		err := d.reopen()
+		d.Close()
+		list, err := d.ctx.List(0)
+		if err != nil {
+			return err
+		}
+		candidate, err := loaderCandidate(d.target, list)
+		if errors.Is(err, errTargetChanged) {
+			return err
+		}
+		if err == nil {
+			err = d.bind(candidate)
+		}
 		if err == nil {
 			err = d.TestUnitReady()
 		}
@@ -257,7 +282,7 @@ func (d *Device) sendCode(code uint16, e rkloader.Entry) error {
 }
 
 // command runs one CBW/CSW exchange, optionally moving a data payload out. The
-// interface is already claimed in reopen(), as in both reference tools' init.
+// interface is already claimed in bind(), as in both reference tools' init.
 func (d *Device) command(opcode uint8, lba uint32, sectors uint16, data []byte) error {
 	d.tag++
 	tag := d.tag

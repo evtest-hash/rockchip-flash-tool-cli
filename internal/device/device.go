@@ -16,9 +16,12 @@ type Device struct {
 	Bus   uint8
 	Ports []uint8
 
-	VID  uint16
-	PID  uint16
-	Mode Mode
+	// Address and BCDUSB pin the exact enumeration until first use.
+	Address uint8
+	BCDUSB  uint16
+	VID     uint16
+	PID     uint16
+	Mode    Mode
 	// SerialNo is empty in maskrom, where the board has no serial to report.
 	SerialNo string
 }

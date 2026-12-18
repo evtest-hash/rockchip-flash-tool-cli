@@ -58,26 +58,40 @@ func (n *native) ListDevices() ([]device.Device, error) {
 	if err != nil {
 		return nil, err
 	}
+	return downloadDevices(infos), nil
+}
+
+// Match the DDR CLI's RockUSB PID range before decoding bcdUSB. Running
+// systems also use VID 2207 for ADB (0006) and mass storage (0000/0010/0016).
+// Keep unknown RockUSB PIDs visible for diagnostics. chipdb gates writes.
+func downloadDevices(infos []usb.Info) []device.Device {
 	out := make([]device.Device, 0, len(infos))
 	for _, info := range infos {
+		if info.VID != rockchipVID || info.PID < 0x0100 {
+			continue
+		}
 		mode := device.Loader
 		if info.Maskrom() {
 			mode = device.Maskrom
 		}
 		out = append(out, device.Device{
-			Bus:   info.Bus,
-			Ports: info.Ports,
-			VID:   info.VID,
-			PID:   info.PID,
-			Mode:  mode,
+			Bus:     info.Bus,
+			Address: info.Address,
+			BCDUSB:  info.BCDUSB,
+			Ports:   info.Ports,
+			VID:     info.VID,
+			PID:     info.PID,
+			Mode:    mode,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // SelectDevice binds to one physical socket for the rest of the run.
 func (n *native) SelectDevice(d device.Device) error {
-	dev, err := rkusb.Open(n.ctx, d.Bus, d.Ports)
+	dev, err := rkusb.Open(n.ctx, usb.Info{
+		Bus: d.Bus, Ports: d.Ports, Address: d.Address, VID: d.VID, PID: d.PID, BCDUSB: d.BCDUSB,
+	})
 	if err != nil {
 		return fmt.Errorf("opening board at bus %d port %v: %w", d.Bus, d.Ports, err)
 	}
