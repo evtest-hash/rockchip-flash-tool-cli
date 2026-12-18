@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/chipdb"
 	"github.com/focalcrest/rockchip-flash-tool-cli/internal/device"
@@ -50,7 +51,12 @@ func (n *native) Close() {
 		n.dev.Close()
 		n.dev = nil
 	}
-	n.ctx.Close()
+	// A reset can leave Darwin's hotplug thread handling a detach while
+	// libusb_exit waits for that thread. Keep this CLI's single context
+	// alive until process exit on macOS, as in the DDR tool.
+	if runtime.GOOS != "darwin" {
+		n.ctx.Close()
+	}
 }
 
 func (n *native) ListDevices() ([]device.Device, error) {

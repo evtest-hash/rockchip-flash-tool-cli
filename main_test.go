@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -439,6 +440,39 @@ func TestJSONSuccessResult(t *testing.T) {
 	last := evs[len(evs)-1]
 	if last["ok"] != true || last["exit"].(float64) != 0 {
 		t.Fatalf("unexpected result: %v", last)
+	}
+}
+
+func TestRejectEmptyOrRepeatedSelection(t *testing.T) {
+	img := rawImage(t)
+	for name, args := range map[string][]string{
+		"empty device":        {"-device", ""},
+		"empty device equals": {"--device="},
+		"overridden device":   {"-device", boardB, "--device", boardA},
+		"repeated device":     {"-device", boardA, "-device", boardA},
+		"overridden address":  {"-device", boardA, "-usb-address", "4", "--usb-address=3"},
+		"repeated address":    {"-device", boardA, "-usb-address", "3", "-usb-address", "3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := flag.NewFlagSet(name, flag.ContinueOnError)
+			var opts options
+			opts.registerFlags(fs)
+			if err := fs.Parse(append(args, "-json", img)); err != nil {
+				t.Fatal(err)
+			}
+			f := &fakeTool{devs: twoBoards()[:1]}
+			var buf bytes.Buffer
+			out := newReporter(&buf, opts.json)
+			code := run(fs.Args(), f, out, opts)
+			out.result(code, "")
+			if code != exitInternal || f.touched() {
+				t.Fatalf("invalid selection reached board or returned wrong code: %+v, exit=%d", f, code)
+			}
+			events := jsonEvents(t, &buf)
+			if len(events) != 1 || events[0]["event"] != "result" || events[0]["exit"] != float64(exitInternal) || events[0]["error"] == nil {
+				t.Fatalf("unexpected failure JSON: %s", buf.String())
+			}
+		})
 	}
 }
 

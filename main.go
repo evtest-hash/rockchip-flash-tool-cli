@@ -55,9 +55,10 @@ type options struct {
 	// arbitrary choice.
 	device string
 	// nil means omitted. An empty value supplied by a script must fail closed.
-	usbAddress *string
-	list       bool
-	json       bool
+	usbAddress     *string
+	selectionError string
+	list           bool
+	json           bool
 	// probe exercises everything up to the loader handoff and one command
 	// round-trip, then stops without writing. It answers "can this station
 	// talk to this board" without consuming the board.
@@ -67,6 +68,29 @@ type options struct {
 	// write path never downloads a loader on its own: "wl" does not, so
 	// neither does this.
 	db bool
+}
+
+func (opts *options) registerFlags(fs *flag.FlagSet) {
+	// Finish parsing even on a bad selection so a later -json still applies.
+	fs.Func("device", "id of the board to flash (see -list)", func(v string) error {
+		if v == "" || opts.device != "" {
+			opts.selectionError = "-device requires a nonempty ID and may only be supplied once"
+		}
+		opts.device = v
+		return nil
+	})
+	fs.Func("usb-address", "expected USB address (1-127)", func(v string) error {
+		if opts.usbAddress != nil {
+			opts.selectionError = "-usb-address may only be supplied once"
+		}
+		opts.usbAddress = &v
+		return nil
+	})
+	fs.BoolVar(&opts.list, "list", false, "list attached boards")
+	fs.BoolVar(&opts.probe, "probe", false, "check the board responds, without writing anything")
+	fs.BoolVar(&opts.debug, "debug", false, "trace every USB operation to stderr")
+	fs.BoolVar(&opts.db, "db", false, "hand the board its loader and stop (maskrom only)")
+	fs.BoolVar(&opts.json, "json", false, "emit newline-delimited JSON")
 }
 
 var version = "dev"
@@ -129,18 +153,9 @@ func main() {
 	}
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
 	var opts options
-	flag.StringVar(&opts.device, "device", "", "id of the board to flash (see -list)")
-	flag.Func("usb-address", "expected USB address (1-127)", func(v string) error {
-		opts.usbAddress = &v
-		return nil
-	})
-	flag.BoolVar(&opts.list, "list", false, "list attached boards")
-	flag.BoolVar(&opts.probe, "probe", false, "check the board responds, without writing anything")
-	flag.BoolVar(&opts.debug, "debug", false, "trace every USB operation to stderr")
-	flag.BoolVar(&opts.db, "db", false, "hand the board its loader and stop (maskrom only)")
-	flag.BoolVar(&opts.json, "json", false, "emit newline-delimited JSON")
+	opts.registerFlags(flag.CommandLine)
 	flag.Parse()
-	if flag.NArg() < 1 && !opts.list && !opts.probe && !opts.db {
+	if flag.NArg() < 1 && !opts.list && !opts.probe && !opts.db && opts.selectionError == "" {
 		flag.Usage()
 		os.Exit(exitInternal)
 	}
@@ -167,6 +182,9 @@ func main() {
 func embeddedRKBin() (fs.FS, error) { return resource.RKBin() }
 
 func run(args []string, tl flasher, out *reporter, opts options) int {
+	if opts.selectionError != "" {
+		return out.fail(exitInternal, "%s", opts.selectionError)
+	}
 	var expected uint64
 	if opts.usbAddress != nil {
 		addr, err := strconv.ParseUint(*opts.usbAddress, 10, 7)
