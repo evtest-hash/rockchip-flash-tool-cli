@@ -55,10 +55,9 @@ type options struct {
 	// arbitrary choice.
 	device string
 	// nil means omitted. An empty value supplied by a script must fail closed.
-	usbAddress     *string
-	selectionError string
-	list           bool
-	json           bool
+	usbAddress *string
+	list       bool
+	json       bool
 	// probe exercises everything up to the loader handoff and one command
 	// round-trip, then stops without writing. It answers "can this station
 	// talk to this board" without consuming the board.
@@ -71,18 +70,8 @@ type options struct {
 }
 
 func (opts *options) registerFlags(fs *flag.FlagSet) {
-	// Finish parsing even on a bad selection so a later -json still applies.
-	fs.Func("device", "id of the board to flash (see -list)", func(v string) error {
-		if v == "" || opts.device != "" {
-			opts.selectionError = "-device requires a nonempty ID and may only be supplied once"
-		}
-		opts.device = v
-		return nil
-	})
+	fs.StringVar(&opts.device, "device", "", "id of the board to flash (see -list)")
 	fs.Func("usb-address", "expected USB address (1-127)", func(v string) error {
-		if opts.usbAddress != nil {
-			opts.selectionError = "-usb-address may only be supplied once"
-		}
 		opts.usbAddress = &v
 		return nil
 	})
@@ -155,7 +144,7 @@ func main() {
 	var opts options
 	opts.registerFlags(flag.CommandLine)
 	flag.Parse()
-	if flag.NArg() < 1 && !opts.list && !opts.probe && !opts.db && opts.selectionError == "" {
+	if flag.NArg() < 1 && !opts.list && !opts.probe && !opts.db {
 		flag.Usage()
 		os.Exit(exitInternal)
 	}
@@ -182,9 +171,6 @@ func main() {
 func embeddedRKBin() (fs.FS, error) { return resource.RKBin() }
 
 func run(args []string, tl flasher, out *reporter, opts options) int {
-	if opts.selectionError != "" {
-		return out.fail(exitInternal, "%s", opts.selectionError)
-	}
 	var expected uint64
 	if opts.usbAddress != nil {
 		addr, err := strconv.ParseUint(*opts.usbAddress, 10, 7)
